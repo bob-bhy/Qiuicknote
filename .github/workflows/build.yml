@@ -1,0 +1,123 @@
+name: 测试并打包安装包
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 Linux 编译依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+      - name: 运行测试
+        working-directory: src-tauri
+        run: cargo test
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            name: mac
+            args: --target universal-apple-darwin
+          - platform: windows-latest
+            name: windows
+            args: ''
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+      - run: npm ci
+      - name: 打包
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          args: ${{ matrix.args }}
+      - name: 在 Windows 上试跑
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          $env:QUICKNOTE_SELFTEST = "$env:RUNNER_TEMP\selftest.txt"
+          $p = Start-Process -FilePath "src-tauri\target\release\quicknote.exe" -PassThru
+          if (-not $p.WaitForExit(150000)) { $p.Kill() }
+          Get-Content $env:QUICKNOTE_SELFTEST -Encoding utf8
+          if ((Get-Content $env:QUICKNOTE_SELFTEST -First 1 -Encoding utf8) -ne 'OK') { exit 1 }
+      - name: 在 Windows 上试装安装包（和软件内更新用同样的方式），再试跑装好的软件
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem -Recurse "src-tauri\target\release\bundle\nsis\*-setup.exe" | Select-Object -First 1
+          Write-Host "安装 $($setup.FullName)"
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList '/P','/UPDATE' -PassThru
+          if (-not $p.WaitForExit(300000)) { $p.Kill(); throw '安装超时' }
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\QuickNote\*.exe" | Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
+          if (-not $exe) { Get-ChildItem "$env:LOCALAPPDATA\QuickNote"; throw '没有装上' }
+          Write-Host "装好了：$($exe.FullName)"
+          $env:QUICKNOTE_SELFTEST = "$env:RUNNER_TEMP\selftest2.txt"
+          $q = Start-Process -FilePath $exe.FullName -PassThru
+          if (-not $q.WaitForExit(150000)) { $q.Kill() }
+          Get-Content $env:QUICKNOTE_SELFTEST -Encoding utf8
+          if ((Get-Content $env:QUICKNOTE_SELFTEST -First 1 -Encoding utf8) -ne 'OK') { exit 1 }
+      - name: 在 Mac 上试跑
+        if: matrix.name == 'mac'
+        run: |
+          export QUICKNOTE_SELFTEST="$RUNNER_TEMP/selftest.txt"
+          BIN=$(find src-tauri/target -path '*release/bundle/macos/QuickNote.app/Contents/MacOS/*' -type f | head -1)
+          echo "运行 $BIN"
+          "$BIN" || true
+          cat "$QUICKNOTE_SELFTEST"
+          head -1 "$QUICKNOTE_SELFTEST" | grep -qx OK
+      # 合并到 main 时，如果这个版本号还没发布过，就发布一个正式版本；软件会从这里检查更新。
+      # 放在试跑之后：试跑不通过就不发布。改版本号见 README。
+      - name: 发布新版本
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="v$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          if [ '${{ matrix.name }}' = mac ]; then pattern='*/bundle/dmg/*.dmg'; else pattern='*/bundle/nsis/*-setup.exe'; fi
+          file=$(find src-tauri/target -path "$pattern" -type f | head -1)
+          name=$(basename "$file")
+          if gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null | grep -qxF "$name"; then
+            echo "$tag 已经发布过 $name，版本号没改就不重复发布"
+            exit 0
+          fi
+          # 两个系统同时打包，谁先到谁建版本，另一个直接上传
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --target "$GITHUB_SHA" --title "随手记 $tag" --notes-file release-notes.md || true
+          echo "上传 $file"
+          gh release upload "$tag" "$file" --clobber
+      - name: 上传安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: quicknote-${{ matrix.name }}
+          path: |
+            src-tauri/target/**/release/bundle/dmg/*.dmg
+            src-tauri/target/**/release/bundle/msi/*.msi
+            src-tauri/target/**/release/bundle/nsis/*.exe
+          if-no-files-found: error

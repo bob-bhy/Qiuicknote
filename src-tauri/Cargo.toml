@@ -1,0 +1,28 @@
+[package]
+name = "quicknote"
+version = "0.2.0"
+description = "随手记：快捷键记录，AI 整理，到点提醒"
+edition = "2021"
+
+[lib]
+name = "quicknote_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png", "devtools"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+semver = "1"
+sha2 = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+chrono = { version = "0.4", features = ["serde"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots", "system-proxy", "http2", "charset"] }
+arboard = { version = "3", default-features = false }
+regex = "1"
+tokio = { version = "1", features = ["time"] }
