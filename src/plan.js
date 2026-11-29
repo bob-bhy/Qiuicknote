@@ -114,10 +114,13 @@ function planRemindForm(l) {
 const newLine = () => '<div class="pl editing new"><span class="ck"></span><input class="plan-input" data-new="1" maxlength="200" placeholder="写一行，回车接着写下一行" /></div>';
 
 async function renderPlan() {
+  const tok = renderSeq;
   const wk = (state.planData = await invoke('plan_week', { week: state.planWeek }));
+  if (tok !== renderSeq) return;
   renderHead();
   // 待办里提到同一个代号的
   const open = await invoke('list_items', { view: 'all', category: null, query: null });
+  if (tok !== renderSeq) return;
   const hay = open.map((i) => ({ id: i.id, t: (i.title + ' ' + i.raw).toUpperCase() }));
   const related = (l) => {
     for (const code of codesOf(l.text)) {

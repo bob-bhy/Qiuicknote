@@ -97,6 +97,12 @@ const ICONS = {
   chart: '<path d="M3.5 20.5h17"/><path d="M7 16.5v-5M12 16.5V7M17 16.5v-8"/>',
   flame: '<path d="M12 21a6 6 0 0 0 6-6c0-3.4-2.2-5.5-3.6-8-.5 1.8-1.3 2.9-2.4 3.5.2-2.8-1-5.3-3.5-7 .3 3-1.6 5-3 7.2A6.6 6.6 0 0 0 6 15a6 6 0 0 0 6 6z"/><path d="M12 21a2.5 2.5 0 0 1-2.5-2.5c0-1.6 1.3-2.4 2.5-4 1.2 1.6 2.5 2.4 2.5 4A2.5 2.5 0 0 1 12 21z"/>',
   target: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r=".8" fill="currentColor"/>',
+  repeat: '<path d="M17 3.5l3 3-3 3"/><path d="M20 6.5H8.5A4.5 4.5 0 0 0 4 11v1"/><path d="M7 20.5l-3-3 3-3"/><path d="M4 17.5h11.5A4.5 4.5 0 0 0 20 13v-1"/>',
+  database: '<ellipse cx="12" cy="6" rx="7.5" ry="3"/><path d="M4.5 6v6c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3V6"/><path d="M4.5 12v6c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-6"/>',
+  download: '<path d="M12 4v11M7 10.5l5 5 5-5"/><path d="M4.5 19.5h15"/>',
+  folder: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
+  power: '<path d="M12 3.5V12"/><path d="M7 6.5a7 7 0 1 0 10 0"/>',
+  moon: '<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/>',
   award: '<circle cx="12" cy="9" r="5.5"/><path d="M8.8 13.5L7.5 21l4.5-2.5 4.5 2.5-1.3-7.5"/>',
 };
 
@@ -141,5 +147,32 @@ function dayTitle(d) {
 // 输入时预览这句话会排到哪里
 function previewText(p) {
   if (p.kind === 'none' || !p.due_at) return `${icon('inbox')}<span>放进「稍后处理」，不提醒</span>`;
-  return `${icon('clock')}<span>${esc(fmtWhen(p))}${p.kind === 'remind' ? ' 提醒' : ''} · 放进「${VIEW_NAMES[targetView(p)]}」</span>`;
+  const when = `${esc(fmtWhen(p))}${p.kind === 'remind' ? ' 提醒' : ''} · 放进「${VIEW_NAMES[targetView(p)]}」`;
+  if (p.repeat) return `${icon('repeat')}<span>${esc(p.repeat)}重复 · 第一次 ${when}</span>`;
+  return `${icon('clock')}<span>${when}</span>`;
+}
+
+// 重复规则（daily / weekdays / weekly:3 / monthly:5 / monthly:last / yearly:12-05）的说法
+const WD_CN = ['', '一', '二', '三', '四', '五', '六', '日'];
+function repeatLabel(r) {
+  if (!r) return '';
+  const [k, v = ''] = r.split(':');
+  if (k === 'daily') return '每天';
+  if (k === 'weekdays') return '每个工作日';
+  if (k === 'weekly') return `每周${WD_CN[Number(v)] || ''}`;
+  if (k === 'monthly') return v === 'last' ? '每月最后一天' : `每月 ${Number(v)} 号`;
+  if (k === 'yearly') { const [m, d] = v.split('-').map(Number); return `每年 ${m} 月 ${d} 日`; }
+  return '';
+}
+// 按这一次的日期（YYYY-MM-DD…）算出规则：选「每周」就是每周这一天，选「每月」就是每月这个号
+function repeatRule(kind, due) {
+  if (!kind || !due) return '';
+  const d = parseDt(due.replace('T', ' ').slice(0, 16));
+  if (!d) return '';
+  if (kind === 'daily' || kind === 'weekdays') return kind;
+  if (kind === 'weekly') return `weekly:${d.getDay() || 7}`;
+  if (kind === 'monthly') return `monthly:${d.getDate()}`;
+  if (kind === 'monthly-last') return 'monthly:last';
+  if (kind === 'yearly') return `yearly:${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return '';
 }

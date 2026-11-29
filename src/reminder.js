@@ -2,6 +2,44 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const list = document.getElementById('list');
 let collapsed = false;
+// 点了「更多」、展开了稍后提醒选项的那几条
+const moreOpen = new Set();
+
+// 「稍后再说」的更多选项：返回 [显示的字, mode]
+function snoozeChoices() {
+  const n = new Date();
+  const at = (days, h, m = 0) => {
+    const d = new Date(n.getFullYear(), n.getMonth(), n.getDate() + days, h, m);
+    return `at:${ymd(d)} ${pad(h)}:${pad(m)}`;
+  };
+  const list = [['10 分钟后', 'min:10'], ['30 分钟后', 'min:30'], ['3 小时后', 'min:180']];
+  const h = n.getHours();
+  if (h < 13) list.push(['今天下午 2 点', at(0, 14)]);
+  else if (h < 17) list.push(['今天傍晚 6 点', at(0, 18)]);
+  list.push(['明天下午 2 点', at(1, 14)]);
+  const toMon = (8 - n.getDay()) % 7 || 7;
+  list.push(['下周一上午', at(toMon, 9)]);
+  return list;
+}
+
+function moreBox(id) {
+  const n = new Date(Date.now() + 2 * 3600e3);
+  const def = `${ymd(n)}T${pad(n.getHours())}:00`;
+  return `<div class="snooze-more">
+    ${snoozeChoices().map(([l, m]) => `<button class="mini" data-snooze="${m}">${l}</button>`).join('')}
+    <div class="snooze-custom"><input type="datetime-local" value="${def}" /><button class="mini primary" data-snooze="custom">到时再提醒</button></div>
+  </div>`;
+}
+
+function hintCard() {
+  const where = IS_MAC ? '屏幕顶上菜单栏里' : '任务栏右下角托盘里';
+  return `<div class="rem plan" data-hint="1">
+    <div class="t">随手记还在后台运行</div>
+    <div class="w">${icon('moon')}关掉窗口不会退出，到点照样提醒</div>
+    <div class="bt">要打开时点${where}的图标，或者按快捷键记一条。${IS_MAC ? '' : '看不到图标的话，点托盘旁边的 ^ 把它拖出来。'}</div>
+    <div class="b"><button class="btn sm primary" data-hint="ok">知道了</button></div>
+  </div>`;
+}
 
 function beep() {
   try {
@@ -50,28 +88,32 @@ function briefCard(b) {
 }
 
 async function refresh() {
-  const [items, prompts, brief] = await Promise.all([invoke('alerting_items'), invoke('plan_prompts'), invoke('brief_alert')]);
-  if (!items.length && !prompts.length && !brief) {
+  const [items, prompts, brief, hint] = await Promise.all([invoke('alerting_items'), invoke('plan_prompts'), invoke('brief_alert'), invoke('tray_hint')]);
+  if (!items.length && !prompts.length && !brief && !hint) {
     collapsed = false;
     await invoke('hide_window', { label: 'reminder' });
     return;
   }
   if (collapsed) return;
-  document.getElementById('count').textContent = items.length ? `${items.length} 件事到时间了` : brief ? greet() : '周计划';
-  list.innerHTML = (brief ? briefCard(brief) : '') + prompts.map(promptCard).join('') + items.map((it) => {
+  document.getElementById('count').textContent = items.length ? `${items.length} 件事到时间了` : brief ? greet() : prompts.length ? '周计划' : '随手记';
+  for (const id of [...moreOpen]) if (!items.some((it) => it.id === id)) moreOpen.delete(id);
+  list.innerHTML = (hint ? hintCard() : '') + (brief ? briefCard(brief) : '') + prompts.map(promptCard).join('') + items.map((it) => {
     const od = isOverdue(it);
     return `<div class="rem" data-id="${it.id}">
       <div class="t">${esc(it.title)}</div>
-      <div class="w ${od ? 'overdue' : ''}">${icon('clock')}${esc(fmtWhen(it))}${od ? ' · ' + overdueText(it) : ''}</div>
+      <div class="w ${od ? 'overdue' : ''}">${icon('clock')}${esc(fmtWhen(it))}${od ? ' · ' + overdueText(it) : ''}${it.repeat ? ` · ${icon('repeat')}${esc(repeatLabel(it.repeat))}` : ''}</div>
       <div class="b">
         <button class="btn sm primary" data-act="done">${icon('check')}完成</button>
         <button class="btn sm" data-act="hour">1 小时后</button>
-        <button class="btn sm" data-act="tomorrow">明天</button>
+        <button class="btn sm" data-act="tomorrow" title="推到明天，明天上午 9 点提醒">明天上午</button>
+        <button class="btn sm ghost ${moreOpen.has(it.id) ? 'on' : ''}" data-act="more" title="更多稍后提醒的时间">更多</button>
       </div>
+      ${moreOpen.has(it.id) ? moreBox(it.id) : ''}
     </div>`;
   }).join('');
   // 隐藏的窗口里量不准高度，按条数估算（标题超过一行的多留一行）
-  const h = 52 + (brief ? 96 + Math.ceil(brief.text.length / 22) * 20 : 0) + prompts.length * 100 + items.reduce((sum, it) => sum + (it.title.length > 18 ? 122 : 100), 0);
+  const h = 52 + (hint ? 150 : 0) + (brief ? 96 + Math.ceil(brief.text.length / 22) * 20 : 0) + prompts.length * 100 +
+    items.reduce((sum, it) => sum + (it.title.length > 18 ? 122 : 100) + (moreOpen.has(it.id) ? 132 : 0), 0);
   invoke('fit_reminder', { height: h });
 }
 
@@ -86,10 +128,36 @@ list.addEventListener('click', async (e) => {
     await invoke('plan_prompt_act', { kind: pb.closest('.rem').dataset.kind, act: pb.dataset.pact });
     return;
   }
+  if (e.target.closest('button[data-hint]')) {
+    await invoke('tray_hint_ok');
+    return;
+  }
+  const sb = e.target.closest('button[data-snooze]');
+  if (sb) {
+    const id = Number(sb.closest('.rem').dataset.id);
+    let mode = sb.dataset.snooze;
+    if (mode === 'custom') {
+      const v = sb.parentElement.querySelector('input').value;
+      if (!v) return;
+      mode = 'at:' + v.replace('T', ' ');
+    }
+    try {
+      await invoke('snooze_item', { id, mode });
+      moreOpen.delete(id);
+    } catch (err) {
+      sb.textContent = String(err);
+    }
+    return;
+  }
   const btn = e.target.closest('button[data-act]');
   if (!btn) return;
   const id = Number(btn.closest('.rem').dataset.id);
   const act = btn.dataset.act;
+  if (act === 'more') {
+    moreOpen.has(id) ? moreOpen.delete(id) : moreOpen.add(id);
+    refresh();
+    return;
+  }
   if (act === 'done') await invoke('complete_item', { id });
   else await invoke('snooze_item', { id, mode: act });
   // 列表刷新由 items-changed 事件触发

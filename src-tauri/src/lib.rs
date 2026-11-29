@@ -1,9 +1,12 @@
 mod ai;
 mod ask;
 mod assist;
+mod backup;
 mod clip;
 mod db;
+mod export;
 mod plan;
+mod repeat;
 mod settings;
 mod timeparse;
 mod update;
@@ -15,10 +18,11 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use timeparse::{parse_dt, Kind};
 
@@ -30,6 +34,15 @@ pub struct AppState {
     update: Mutex<Option<UpdateInfo>>,
     update_found: Mutex<Option<update::Found>>,
     hotkey_error: Mutex<Option<String>>,
+    /// 数据目录（数据库、设置、默认的备份文件夹都在这里）
+    data_dir: PathBuf,
+    /// 托盘菜单里的状态行、开机启动勾选项
+    tray_status: Mutex<Option<MenuItem<tauri::Wry>>>,
+    tray_auto: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    /// 第一次关掉主窗口：在右下角提示一下「还在后台运行」
+    tray_hint: Mutex<bool>,
+    /// 上次自动备份失败的原因（设置里显示）
+    backup_error: Mutex<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -89,10 +102,21 @@ fn emit_changed(app: &AppHandle) {
 
 fn update_tray(app: &AppHandle) {
     let st = app.state::<AppState>();
-    let n = {
+    let (n, today) = {
         let db = st.db.lock().unwrap();
-        db::overdue_count(&db, now()).unwrap_or(0)
+        let c = db::counts(&db, now()).unwrap_or_default();
+        (c.overdue, c.today)
     };
+    // 先把菜单项拿出来再改字：改菜单要回到主线程去做，不能拿着锁等（Mac 上会和主线程互相等住）
+    let status = st.tray_status.lock().unwrap().clone();
+    if let Some(item) = status {
+        let text = match (today, n) {
+            (0, _) => "今天没有要做的事了".to_string(),
+            (t, 0) => format!("今天还有 {t} 件事"),
+            (t, o) => format!("今天还有 {t} 件事 · {o} 件已过期"),
+        };
+        let _ = item.set_text(text);
+    }
     if let Some(tray) = app.tray_by_id("main") {
         let tip = if n > 0 { format!("随手记 · {n} 件已过期") } else { "随手记".to_string() };
         let _ = tray.set_tooltip(Some(tip));
@@ -144,10 +168,20 @@ fn create_windows(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let status = MenuItem::with_id(app, "status", "随手记", false, None::<&str>)?;
     let capture = MenuItem::with_id(app, "capture", "记一条", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "打开随手记", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&capture, &open, &quit])?;
+    let autostart = app.state::<AppState>().settings.lock().unwrap().autostart;
+    let auto = CheckMenuItem::with_id(app, "autostart", "开机自动启动", true, autostart, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出（退出后不再提醒）", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&status, &sep1, &capture, &open, &auto, &sep2, &quit])?;
+    {
+        let st = app.state::<AppState>();
+        *st.tray_status.lock().unwrap() = Some(status);
+        *st.tray_auto.lock().unwrap() = Some(auto);
+    }
     let mut b = TrayIconBuilder::with_id("main")
         .tooltip("随手记")
         .menu(&menu)
@@ -155,6 +189,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, e| match e.id.as_ref() {
             "capture" => show_capture(app),
             "open" => show_main(app),
+            "autostart" => {
+                let on = !app.state::<AppState>().settings.lock().unwrap().autostart;
+                let _ = set_autostart(app, on);
+            }
             "quit" => app.exit(0),
             _ => {}
         })
@@ -167,7 +205,26 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         b = b.icon(icon.clone());
     }
     b.build(app)?;
+    update_tray(app);
     Ok(())
+}
+
+/// 打开或关掉开机自动启动：设置、系统、托盘菜单里的勾一起改
+fn set_autostart(app: &AppHandle, on: bool) -> R<()> {
+    let al = app.autolaunch();
+    let r = if on { al.enable() } else { al.disable() };
+    let st = app.state::<AppState>();
+    {
+        let mut s = st.settings.lock().unwrap();
+        s.autostart = on;
+        settings::save(&st.settings_path, &s)?;
+    }
+    let auto = st.tray_auto.lock().unwrap().clone();
+    if let Some(item) = auto {
+        let _ = item.set_checked(on);
+    }
+    let _ = app.emit("settings-changed", ());
+    r.map_err(|e| format!("系统没让改开机启动：{e}"))
 }
 
 fn register_hotkey(app: &AppHandle, hotkey: &str) -> R<()> {
@@ -224,6 +281,9 @@ async fn run_ai(app: AppHandle, id: i64) {
         match ai::organize(cfg, &raw, t, &s.categories, &hint, &examples).await {
             Ok(out) => {
                 let (parsed, confident) = ai::to_parsed(&out);
+                // 重复的待办（「每月 5 号对账」）按本地规则排时间，AI 只整理标题和分类
+                let local = timeparse::parse(&raw, t);
+                let (parsed, confident) = if local.repeat.is_some() { (local, true) } else { (parsed, confident) };
                 let plan = timeparse::plan_with(&parsed, t, s.no_time_today);
                 let category = if s.categories.contains(&out.category) { out.category.clone() } else { String::new() };
                 let title = match out.title.trim() {
@@ -256,6 +316,7 @@ fn tick(app: &AppHandle) {
         let s = st.settings.lock().unwrap();
         (s.plan_monday, s.plan_friday, s.brief_on)
     };
+    run_daily_backup(app, t);
     let (fired, retry) = {
         let db = st.db.lock().unwrap();
         let due = db::due_to_fire(&db, t).unwrap_or_default();
@@ -310,6 +371,236 @@ fn tick(app: &AppHandle) {
             });
         }
     }
+}
+
+// ---------- 备份 ----------
+
+fn backup_dir(st: &AppState) -> PathBuf {
+    let d = st.settings.lock().unwrap().backup_dir.trim().to_string();
+    if d.is_empty() {
+        st.data_dir.join("backups")
+    } else {
+        PathBuf::from(d)
+    }
+}
+
+fn snapshot(st: &AppState) -> backup::Snapshot {
+    let s = st.settings.lock().unwrap();
+    backup::Snapshot { categories: s.categories.clone(), plan_sections: s.plan_sections.clone() }
+}
+
+/// 每天第一次检查时自动备份（今天已经有了就什么都不做）
+fn run_daily_backup(app: &AppHandle, t: NaiveDateTime) {
+    let st = app.state::<AppState>();
+    let dir = backup_dir(&st);
+    let snap = snapshot(&st);
+    let r = {
+        let db = st.db.lock().unwrap();
+        backup::daily(&db, &dir, t, &snap)
+    };
+    let mut err = st.backup_error.lock().unwrap();
+    match r {
+        Ok(_) => *err = None,
+        Err(e) => {
+            if err.is_none() {
+                eprintln!("自动备份失败：{e}");
+            }
+            *err = Some(format!("{e}（{}）", dir.display()));
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct BackupState {
+    dir: String,
+    /// 用的是默认文件夹
+    default_dir: bool,
+    list: Vec<backup::BackupInfo>,
+    error: Option<String>,
+}
+
+#[tauri::command]
+fn backup_state(st: State<AppState>) -> BackupState {
+    let dir = backup_dir(&st);
+    BackupState {
+        default_dir: st.settings.lock().unwrap().backup_dir.trim().is_empty(),
+        list: backup::list(&dir),
+        dir: dir.to_string_lossy().to_string(),
+        error: st.backup_error.lock().unwrap().clone(),
+    }
+}
+
+/// 现在备份一份
+#[tauri::command]
+fn backup_now(st: State<AppState>) -> R<backup::BackupInfo> {
+    let dir = backup_dir(&st);
+    let snap = snapshot(&st);
+    let p = {
+        let db = st.db.lock().unwrap();
+        backup::manual(&db, &dir, now(), "manual", &snap)?
+    };
+    *st.backup_error.lock().unwrap() = None;
+    backup::inspect(&p)
+}
+
+/// 选一个备份文件（比如从旧电脑拷过来的），先看看里面有什么，确认后再恢复
+#[tauri::command]
+async fn backup_pick_file(app: AppHandle) -> R<Option<backup::BackupInfo>> {
+    let dir = backup_dir(&app.state::<AppState>());
+    let Some(f) = app.dialog().file().add_filter("随手记数据", &["db"]).set_directory(dir).blocking_pick_file() else {
+        return Ok(None);
+    };
+    let p = f.into_path().map_err(es)?;
+    backup::inspect(&p).map(Some)
+}
+
+/// 用备份替换现在的数据。替换前先把现在的备份一份（「恢复前」），恢复错了还能恢复回来。
+#[tauri::command]
+fn backup_restore(app: AppHandle, st: State<AppState>, path: String) -> R<String> {
+    let src = PathBuf::from(&path);
+    let info = backup::inspect(&src)?;
+    let dir = backup_dir(&st);
+    let snap = snapshot(&st);
+    // 要恢复的文件就在备份文件夹里时，先复制出来：恢复前的那份备份不会碰到它
+    let got = {
+        let mut db = st.db.lock().unwrap();
+        backup::manual(&db, &dir, now(), "before", &snap)?;
+        backup::restore(&mut db, &src)?
+    };
+    // 备份里的分类、周计划栏目，现在没有的补上
+    if let Some(g) = got {
+        let mut s = st.settings.lock().unwrap();
+        for c in g.categories {
+            if !s.categories.contains(&c) {
+                s.categories.push(c);
+            }
+        }
+        for c in g.plan_sections {
+            if !s.plan_sections.contains(&c) {
+                s.plan_sections.push(c);
+            }
+        }
+        settings::save(&st.settings_path, &s)?;
+    }
+    let _ = app.emit("settings-changed", ());
+    emit_changed(&app);
+    Ok(format!("已恢复到 {} 的数据：{} 条待办，其中 {} 条没完成。恢复前的数据也备份了一份。", info.at.get(..16).unwrap_or(&info.at), info.items, info.open))
+}
+
+/// 把备份放到别的文件夹（比如网盘同步的文件夹）。reset 改回默认的。
+#[tauri::command]
+async fn backup_choose_dir(app: AppHandle, reset: bool) -> R<bool> {
+    let st = app.state::<AppState>();
+    let new = if reset {
+        String::new()
+    } else {
+        let Some(f) = app.dialog().file().set_directory(backup_dir(&st)).blocking_pick_folder() else {
+            return Ok(false);
+        };
+        let p = f.into_path().map_err(es)?;
+        // 试一下能不能写
+        let probe = p.join(".quicknote-probe");
+        std::fs::write(&probe, b"ok").map_err(|e| format!("这个文件夹写不进去：{e}"))?;
+        let _ = std::fs::remove_file(&probe);
+        p.to_string_lossy().to_string()
+    };
+    {
+        let mut s = st.settings.lock().unwrap();
+        s.backup_dir = new;
+        settings::save(&st.settings_path, &s)?;
+    }
+    // 新文件夹里马上有一份
+    run_daily_backup(&app, now());
+    let _ = app.emit("settings-changed", ());
+    Ok(true)
+}
+
+fn open_in_files(path: &std::path::Path, select: bool) -> R<()> {
+    use std::process::Command;
+    #[cfg(target_os = "windows")]
+    let r = if select {
+        Command::new("explorer").arg(format!("/select,{}", path.display())).spawn()
+    } else {
+        Command::new("explorer").arg(path).spawn()
+    };
+    #[cfg(target_os = "macos")]
+    let r = if select { Command::new("open").arg("-R").arg(path).spawn() } else { Command::new("open").arg(path).spawn() };
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let r = Command::new("xdg-open").arg(if select { path.parent().unwrap_or(path) } else { path }).spawn();
+    r.map(|_| ()).map_err(|e| format!("打不开文件夹：{e}"))
+}
+
+#[tauri::command]
+fn backup_open_dir(st: State<AppState>) -> R<()> {
+    let dir = backup_dir(&st);
+    std::fs::create_dir_all(&dir).map_err(es)?;
+    open_in_files(&dir, false)
+}
+
+/// 在文件夹里显示某个文件（导出完点「打开所在文件夹」）
+#[tauri::command]
+fn reveal_path(path: String) -> R<()> {
+    open_in_files(std::path::Path::new(&path), true)
+}
+
+#[derive(Serialize)]
+struct Exported {
+    path: String,
+    count: usize,
+}
+
+/// 导出成 Excel（xlsx）或 CSV。先问保存到哪里，默认放在「下载」文件夹。
+#[tauri::command]
+async fn export_data(app: AppHandle, format: String) -> R<Option<Exported>> {
+    let ext = if format == "csv" { "csv" } else { "xlsx" };
+    let name = format!("随手记导出-{}.{ext}", now().format("%Y-%m-%d"));
+    let mut d = app.dialog().file().set_file_name(&name).add_filter(if ext == "csv" { "CSV" } else { "Excel" }, &[ext]);
+    if let Ok(dir) = app.path().download_dir() {
+        d = d.set_directory(dir);
+    }
+    let Some(f) = d.blocking_save_file() else { return Ok(None) };
+    let mut p = f.into_path().map_err(es)?;
+    if p.extension().and_then(|e| e.to_str()) != Some(ext) {
+        p.set_extension(ext);
+    }
+    let st = app.state::<AppState>();
+    let db = st.db.lock().unwrap();
+    let count = if ext == "csv" { export::write_csv(&db, &p)? } else { export::write_xlsx(&db, &p)? };
+    Ok(Some(Exported { path: p.to_string_lossy().to_string(), count }))
+}
+
+// ---------- 开机启动、托盘 ----------
+
+#[derive(Serialize)]
+struct AutostartState {
+    /// 设置里打开了
+    on: bool,
+    /// 系统里真的登记上了
+    enabled: bool,
+}
+
+#[tauri::command]
+fn autostart_state(app: AppHandle) -> AutostartState {
+    let on = app.state::<AppState>().settings.lock().unwrap().autostart;
+    AutostartState { on, enabled: app.autolaunch().is_enabled().unwrap_or(false) }
+}
+
+#[tauri::command]
+fn autostart_set(app: AppHandle, on: bool) -> R<AutostartState> {
+    set_autostart(&app, on)?;
+    Ok(autostart_state(app))
+}
+
+/// 提醒窗口要不要显示「随手记还在后台运行」
+#[tauri::command]
+fn tray_hint(st: State<AppState>) -> bool {
+    *st.tray_hint.lock().unwrap()
+}
+
+#[tauri::command]
+fn tray_hint_ok(app: AppHandle, st: State<AppState>) {
+    *st.tray_hint.lock().unwrap() = false;
+    let _ = app.emit("items-changed", ());
 }
 
 // ---------- 今日简报 ----------
@@ -760,12 +1051,16 @@ async fn add_item(app: AppHandle, raw: String, on_date: Option<String>) -> R<db:
         }
     }
     let no_time_today = app.state::<AppState>().settings.lock().unwrap().no_time_today;
-    let plan = timeparse::plan_with(&timeparse::parse(&raw, t), t, no_time_today);
+    let parsed = timeparse::parse(&raw, t);
+    let plan = timeparse::plan_with(&parsed, t, no_time_today);
     let title: String = raw.chars().take(40).collect();
     let item = {
         let st = app.state::<AppState>();
         let db = st.db.lock().unwrap();
         let id = db::insert(&db, &raw, &title, &plan, t).map_err(es)?;
+        if let Some(r) = &parsed.repeat {
+            db::set_repeat(&db, id, r).map_err(es)?;
+        }
         db::get(&db, id).map_err(es)?.ok_or("保存失败")?
     };
     emit_changed(&app);
@@ -798,6 +1093,8 @@ fn stats(st: State<AppState>, start: String) -> R<db::Stats> {
 struct Preview {
     kind: Kind,
     due_at: Option<String>,
+    /// 重复的说法，比如「每月 5 号」
+    repeat: Option<String>,
 }
 
 #[tauri::command]
@@ -810,8 +1107,10 @@ fn preview_item(st: State<AppState>, raw: String, on_date: Option<String>) -> Pr
         }
     }
     let no_time_today = st.settings.lock().unwrap().no_time_today;
-    let plan = timeparse::plan_with(&timeparse::parse(&raw, t), t, no_time_today);
-    Preview { kind: plan.kind, due_at: plan.due_at.map(timeparse::fmt_dt) }
+    let parsed = timeparse::parse(&raw, t);
+    let plan = timeparse::plan_with(&parsed, t, no_time_today);
+    let repeat = parsed.repeat.as_deref().and_then(repeat::Rule::parse).map(|r| r.label());
+    Preview { kind: plan.kind, due_at: plan.due_at.map(timeparse::fmt_dt), repeat }
 }
 
 /// 点标题直接改标题。
@@ -1158,6 +1457,7 @@ fn update_item(
     category: String,
     kind: String,
     due_at: Option<String>,
+    repeat: Option<String>,
 ) -> R<()> {
     let t = now();
     let due = due_at.as_deref().and_then(parse_dt);
@@ -1169,21 +1469,30 @@ fn update_item(
     {
         let db = st.db.lock().unwrap();
         db::user_update(&db, id, title.trim(), &category, &plan, t).map_err(es)?;
+        // 没有时间就不能重复；没传（旧界面）就不动
+        if let Some(r) = repeat {
+            db::set_repeat(&db, id, if kind == Kind::None { "" } else { &r }).map_err(es)?;
+        }
     }
     emit_changed(&app);
     Ok(())
 }
 
+/// 完成。重复的待办返回排好的下一次（界面上提示「下一次：…」）
 #[tauri::command]
-fn complete_item(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
-    {
+fn complete_item(app: AppHandle, st: State<AppState>, id: i64) -> R<Option<db::Item>> {
+    let next = {
         let db = st.db.lock().unwrap();
         let t = now();
-        db::complete(&db, id, t).map_err(es)?;
+        let n = db::complete(&db, id, t).map_err(es)?;
         plan::on_item_done(&db, id, t).map_err(es)?;
-    }
+        match n {
+            Some(n) => db::get(&db, n).map_err(es)?,
+            None => None,
+        }
+    };
     emit_changed(&app);
-    Ok(())
+    Ok(next)
 }
 
 #[tauri::command]
@@ -1212,7 +1521,7 @@ fn delete_item(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
     Ok(())
 }
 
-/// mode: hour（1 小时后）/ tomorrow（明天 9:00）
+/// mode: hour（1 小时后）/ min:N（N 分钟后）/ tomorrow（推到明天，9:00 提醒）/ at:YYYY-MM-DD HH:MM（到那时再提醒）
 #[tauri::command]
 fn snooze_item(app: AppHandle, st: State<AppState>, id: i64, mode: String) -> R<()> {
     let t = now();
@@ -1220,6 +1529,15 @@ fn snooze_item(app: AppHandle, st: State<AppState>, id: i64, mode: String) -> R<
         let db = st.db.lock().unwrap();
         if mode == "hour" {
             db::snooze(&db, id, timeparse::snooze_hour(t)).map_err(es)?;
+        } else if let Some(m) = mode.strip_prefix("min:") {
+            let m: i64 = m.parse().map_err(|_| "时间不对")?;
+            db::snooze(&db, id, t + chrono::Duration::minutes(m.clamp(1, 24 * 60))).map_err(es)?;
+        } else if let Some(a) = mode.strip_prefix("at:") {
+            let when = parse_dt(a).ok_or("时间不对")?;
+            if when <= t {
+                return Err("要选一个以后的时间".into());
+            }
+            db::snooze_until(&db, id, when, t).map_err(es)?;
         } else {
             db::postpone_to_tomorrow(&db, id, t).map_err(es)?;
         }
@@ -1365,6 +1683,10 @@ fn save_settings(app: AppHandle, st: State<AppState>, mut s: settings::Settings)
     // 分类、周计划栏目在别处单独增删改，这里不覆盖
     s.categories = old.categories.clone();
     s.plan_sections = old.plan_sections.clone();
+    // 备份文件夹、开机启动、关窗提示也在别处单独改
+    s.backup_dir = old.backup_dir.clone();
+    s.close_hint_done = old.close_hint_done;
+    let autostart_changed = s.autostart != old.autostart;
     if s.hotkey != old.hotkey {
         if let Err(e) = register_hotkey(&app, &s.hotkey) {
             let _ = register_hotkey(&app, &old.hotkey);
@@ -1372,12 +1694,12 @@ fn save_settings(app: AppHandle, st: State<AppState>, mut s: settings::Settings)
         }
         *st.hotkey_error.lock().unwrap() = None;
     }
-    if s.autostart != old.autostart {
-        let al = app.autolaunch();
-        let _ = if s.autostart { al.enable() } else { al.disable() };
-    }
+    let auto = s.autostart;
     settings::save(&st.settings_path, &s)?;
     *st.settings.lock().unwrap() = s;
+    if autostart_changed {
+        let _ = set_autostart(&app, auto);
+    }
     {
         let db = st.db.lock().unwrap();
         let _ = db::requeue_ai(&db);
@@ -1430,6 +1752,14 @@ fn ping_sync() -> String {
     "pong".into()
 }
 
+/// 自检进行到哪一步了（卡住时写进结果里，方便知道是哪一步）
+static SELFTEST_AT: Mutex<String> = Mutex::new(String::new());
+
+#[tauri::command]
+async fn selftest_step(log: String) {
+    *SELFTEST_AT.lock().unwrap() = log;
+}
+
 #[tauri::command]
 async fn selftest_report(app: AppHandle, ok: bool, log: String) {
     if let Some(p) = selftest_path() {
@@ -1442,7 +1772,8 @@ fn start_selftest_watchdog() {
     if let Some(p) = selftest_path() {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(90));
-            let _ = std::fs::write(&p, "TIMEOUT：90 秒内界面没有报告结果（命令调用可能卡住了）\n");
+            let at = SELFTEST_AT.lock().map(|s| s.clone()).unwrap_or_default();
+            let _ = std::fs::write(&p, format!("TIMEOUT：90 秒内界面没有报告结果（命令调用可能卡住了）\n{at}\n"));
             std::process::exit(3);
         });
     }
@@ -1452,6 +1783,7 @@ pub fn run() {
     start_selftest_watchdog();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -1470,6 +1802,7 @@ pub fn run() {
             };
             std::fs::create_dir_all(&dir)?;
             let conn = db::open(&dir.join("quicknote.db"))?;
+            let data_dir = dir.clone();
             let settings_path = dir.join("settings.json");
             let s = settings::load(&settings_path);
             if !settings_path.exists() {
@@ -1486,6 +1819,11 @@ pub fn run() {
                 update: Mutex::new(None),
                 update_found: Mutex::new(None),
                 hotkey_error: Mutex::new(None),
+                data_dir,
+                tray_status: Mutex::new(None),
+                tray_auto: Mutex::new(None),
+                tray_hint: Mutex::new(false),
+                backup_error: Mutex::new(None),
             });
 
             let handle = app.handle().clone();
@@ -1533,6 +1871,24 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = ev {
                 api.prevent_close();
                 let _ = w.hide();
+                // 第一次关掉主窗口：右下角说一声还在后台运行，到点照样提醒
+                if w.label() == "main" {
+                    let app = w.app_handle();
+                    let st = app.state::<AppState>();
+                    let first = {
+                        let mut s = st.settings.lock().unwrap();
+                        let first = !s.close_hint_done;
+                        if first {
+                            s.close_hint_done = true;
+                            let _ = settings::save(&st.settings_path, &s);
+                        }
+                        first
+                    };
+                    if first && selftest_path().is_none() {
+                        *st.tray_hint.lock().unwrap() = true;
+                        ping_reminder(app);
+                    }
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -1551,6 +1907,18 @@ pub fn run() {
             brief_act,
             nudge_act,
             plan_draft,
+            backup_state,
+            backup_now,
+            backup_pick_file,
+            backup_restore,
+            backup_choose_dir,
+            backup_open_dir,
+            reveal_path,
+            export_data,
+            autostart_state,
+            autostart_set,
+            tray_hint,
+            tray_hint_ok,
             list_items,
             counts,
             update_item,
@@ -1600,6 +1968,7 @@ pub fn run() {
             selftest_mode,
             ping_async,
             ping_sync,
+            selftest_step,
             selftest_report,
         ])
         .build(tauri::generate_context!())

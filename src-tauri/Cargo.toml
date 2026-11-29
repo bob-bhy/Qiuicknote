@@ -1,6 +1,6 @@
 [package]
 name = "quicknote"
-version = "0.7.0"
+version = "0.8.0"
 description = "随手记：快捷键记录，AI 整理，到点提醒"
 edition = "2021"
 
@@ -16,11 +16,13 @@ tauri = { version = "2", features = ["tray-icon", "image-png", "devtools"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-dialog = "2"
+rust_xlsxwriter = "0.104"
 semver = "1"
 sha2 = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots", "system-proxy", "http2", "charset"] }
 arboard = { version = "3", default-features = false }
