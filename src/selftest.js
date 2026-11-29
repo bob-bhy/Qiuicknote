@@ -19,6 +19,10 @@
     }
   };
   log.push('userAgent: ' + navigator.userAgent);
+  // 等主窗口初始化完（和真实使用一样，界面出来以后才会记待办）
+  for (let i = 0; i < 75 && !window.__qnReady; i++) await new Promise((r) => setTimeout(r, 200));
+  log.push(window.__qnReady ? '主窗口已就绪' : '✗ 主窗口 15 秒内没有初始化完');
+  if (!window.__qnReady) ok = false;
   await step('ping_async', () => invoke('ping_async'));
   await step('ping_sync', () => invoke('ping_sync'));
   await step('get_settings', async () => (await invoke('get_settings')).hotkey);

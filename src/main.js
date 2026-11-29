@@ -467,9 +467,11 @@ async function init() {
   if (!hasKey()) state.view = 'today';
   state.update = await invoke('pending_update');
   state.hotkeyError = await invoke('hotkey_error');
+  // 先挂上监听再显示，免得中间新记的待办没刷新出来
+  await listen('items-changed', refresh);
+  await listen('update-available', (e) => { state.update = e.payload; if (state.editing === null) renderList(); });
   await refresh();
-  listen('items-changed', refresh);
-  listen('update-available', (e) => { state.update = e.payload; if (state.editing === null) renderList(); });
   setInterval(refresh, 60000);
+  window.__qnReady = true;
 }
 init();
