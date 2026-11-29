@@ -33,6 +33,10 @@ pub struct Settings {
     pub plan_monday: bool,
     /// 周五 17:00 提醒回顾这一周
     pub plan_friday: bool,
+    /// 每天早上 9:00 弹出今日简报
+    pub brief_on: bool,
+    /// 客户超过几天没动静就提醒跟进
+    pub stale_days: i64,
 }
 
 /// 默认的周计划栏目，照 Excel「本周工作台」
@@ -73,6 +77,8 @@ impl Default for Settings {
             plan_sections: default_plan_sections(),
             plan_monday: true,
             plan_friday: true,
+            brief_on: true,
+            stale_days: 7,
         }
     }
 }
@@ -100,6 +106,9 @@ pub fn load(path: &Path) -> Settings {
     }
     if s.hotkey.trim().is_empty() {
         s.hotkey = Settings::default().hotkey;
+    }
+    if !(1..=90).contains(&s.stale_days) {
+        s.stale_days = 7;
     }
     s
 }

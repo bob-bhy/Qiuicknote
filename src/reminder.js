@@ -35,16 +35,30 @@ function promptCard(p) {
   </div>`;
 }
 
+function greet() {
+  const h = new Date().getHours();
+  return h < 12 ? '早上好' : h < 18 ? '下午好' : '晚上好';
+}
+
+// 每天 9:00 的今日简报
+function briefCard(b) {
+  return `<div class="rem plan rem-brief">
+    <div class="t">${icon('sparkle')}今日简报</div>
+    <div class="bt">${esc(b.text)}</div>
+    <div class="b"><button class="btn sm primary" data-bact="open">打开今天</button><button class="btn sm" data-bact="ok">知道了</button></div>
+  </div>`;
+}
+
 async function refresh() {
-  const [items, prompts] = await Promise.all([invoke('alerting_items'), invoke('plan_prompts')]);
-  if (!items.length && !prompts.length) {
+  const [items, prompts, brief] = await Promise.all([invoke('alerting_items'), invoke('plan_prompts'), invoke('brief_alert')]);
+  if (!items.length && !prompts.length && !brief) {
     collapsed = false;
     await invoke('hide_window', { label: 'reminder' });
     return;
   }
   if (collapsed) return;
-  document.getElementById('count').textContent = items.length ? `${items.length} 件事到时间了` : '周计划';
-  list.innerHTML = prompts.map(promptCard).join('') + items.map((it) => {
+  document.getElementById('count').textContent = items.length ? `${items.length} 件事到时间了` : brief ? greet() : '周计划';
+  list.innerHTML = (brief ? briefCard(brief) : '') + prompts.map(promptCard).join('') + items.map((it) => {
     const od = isOverdue(it);
     return `<div class="rem" data-id="${it.id}">
       <div class="t">${esc(it.title)}</div>
@@ -57,11 +71,16 @@ async function refresh() {
     </div>`;
   }).join('');
   // 隐藏的窗口里量不准高度，按条数估算（标题超过一行的多留一行）
-  const h = 52 + prompts.length * 100 + items.reduce((sum, it) => sum + (it.title.length > 18 ? 122 : 100), 0);
+  const h = 52 + (brief ? 96 + Math.ceil(brief.text.length / 22) * 20 : 0) + prompts.length * 100 + items.reduce((sum, it) => sum + (it.title.length > 18 ? 122 : 100), 0);
   invoke('fit_reminder', { height: h });
 }
 
 list.addEventListener('click', async (e) => {
+  const bb = e.target.closest('button[data-bact]');
+  if (bb) {
+    await invoke('brief_act', { act: bb.dataset.bact });
+    return;
+  }
   const pb = e.target.closest('button[data-pact]');
   if (pb) {
     await invoke('plan_prompt_act', { kind: pb.closest('.rem').dataset.kind, act: pb.dataset.pact });

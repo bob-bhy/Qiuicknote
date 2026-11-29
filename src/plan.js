@@ -40,9 +40,10 @@ function planHeadExtra(wk) {
     const L = 2 * Math.PI * 8;
     extra += `<div class="progress" title="这周的计划完成了 ${done} / ${total} 项">
       <svg viewBox="0 0 20 20"><circle class="bg" cx="10" cy="10" r="8"/><circle class="fg" cx="10" cy="10" r="8" stroke-dasharray="${((done / total) * L).toFixed(2)} ${L.toFixed(2)}"/></svg>
-      <span>已完成 <b>${done}</b> · 共 ${total} 项</span></div>`;
+      <span><b>${done}</b> / ${total}</span></div>`;
   }
-  extra += `<div class="week-nav">${wk.current ? '' : '<button class="btn sm" data-act="plan-this">回到本周</button>'}
+  extra += `<div class="week-nav"><button class="btn sm ai-btn" data-act="plan-draft" title="${hasKey() ? '根据上周的计划、待办和最近记的事，起草这周的计划' : '按这周要做的待办列一份（设置 AI 后会写得更好）'}">${icon('sparkle')}AI 起草</button>
+    ${wk.current ? '' : '<button class="btn sm" data-act="plan-this">回到本周</button>'}
     <button class="icon-btn" data-act="plan-prev" title="上一周">${icon('chevronLeft')}</button>
     <button class="icon-btn" data-act="plan-next" title="下一周">${icon('chevronRight')}</button></div>`;
   return { sub, extra };
@@ -55,7 +56,7 @@ function planBanner(wk) {
   const n = new Date();
   const lateWeek = n.getDay() === 0 || n.getDay() === 6 || (n.getDay() === 5 && n.getHours() >= 17);
   if (!total) {
-    return `<div class="banner info">${icon('target')}<div class="grow"><b>新的一周，先列一下这周的重点。</b>点每一栏下面的「加一行」，写完按回车接着写下一行；也可以从 Excel 复制一列，直接粘贴进来。</div></div>`;
+    return `<div class="banner info">${icon('target')}<div class="grow"><b>新的一周，先列一下这周的重点。</b>点每一栏下面的「加一行」，写完按回车接着写下一行；也可以从 Excel 复制一列，直接粘贴进来。${state.planDraft ? '' : ' <a data-act="plan-draft">让 AI 先起草一份</a>'}</div></div>`;
   }
   if (lateWeek) {
     return `<div class="banner info">${icon('checkCircle')}<div class="grow"><b>这周快结束了：</b>计划完成了 ${done} / ${total} 项。${done < total ? '没做完的，下周一会自动带到下周。' : '全部完成，辛苦了！'}</div></div>`;
@@ -125,7 +126,8 @@ async function renderPlan() {
     }
     return { n: 0 };
   };
-  let h = banners() + planBanner(wk) + '<div class="plan-grid">';
+  if (state.planDraft && !state.planDraft.loading && state.planDraft.week !== wk.week) state.planDraft = null;
+  let h = banners() + planBanner(wk) + draftPanel() + '<div class="plan-grid">';
   for (const sec of wk.sections) {
     const lines = wk.lines.filter((l) => l.section === sec);
     const done = lines.filter((l) => l.done).length;

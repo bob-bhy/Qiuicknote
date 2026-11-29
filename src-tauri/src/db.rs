@@ -67,6 +67,8 @@ pub(crate) fn init(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SCHEMA)?;
     // 0.4.0：周计划
     conn.execute_batch(crate::plan::SCHEMA)?;
+    // 0.5.0：简报、拖延提醒用的键值表
+    conn.execute_batch(crate::assist::SCHEMA)?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version < 1 {
         // 0.2.0：置顶
@@ -87,6 +89,13 @@ pub(crate) fn init(conn: &Connection) -> rusqlite::Result<()> {
     }
     if version < 3 {
         conn.execute_batch("PRAGMA user_version = 3;")?;
+    }
+    if version < 4 {
+        // 0.5.0：记下每条待办往后推了几次（拖延提醒用）
+        if conn.prepare("SELECT postponed FROM items LIMIT 0").is_err() {
+            conn.execute_batch("ALTER TABLE items ADD COLUMN postponed INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        conn.execute_batch("PRAGMA user_version = 4;")?;
     }
     Ok(())
 }
@@ -297,6 +306,13 @@ pub fn user_update(
     plan: &Plan,
     now: NaiveDateTime,
 ) -> rusqlite::Result<()> {
+    // 已经到了（或过了）那天，又把日期往后改，算往后推了一次；提前改时间不算
+    let old_due = get(conn, id)?.and_then(|it| it.due_at).as_deref().and_then(crate::timeparse::parse_dt);
+    if let (Some(o), Some(n)) = (old_due, plan.due_at) {
+        if o.date() <= now.date() && n.date() > o.date() {
+            conn.execute("UPDATE items SET postponed = postponed + 1 WHERE id = ?1", [id])?;
+        }
+    }
     conn.execute(
         "UPDATE items SET title = ?2, category = ?3, kind = ?4, due_at = ?5, next_remind_at = ?6,
              needs_review = 0, ai_status = 'user', alerting = 0, last_fired_at = NULL
@@ -523,7 +539,7 @@ pub fn postpone_to_tomorrow(conn: &Connection, id: i64, now: NaiveDateTime) -> r
         _ => remind,
     };
     conn.execute(
-        "UPDATE items SET alerting = 0, due_at = ?2, next_remind_at = ?3, needs_review = 0 WHERE id = ?1",
+        "UPDATE items SET alerting = 0, due_at = ?2, next_remind_at = ?3, needs_review = 0, postponed = postponed + 1 WHERE id = ?1",
         params![id, opt(new_due), if it.kind == Kind::None { None } else { Some(fmt_dt(next)) }],
     )?;
     Ok(())
