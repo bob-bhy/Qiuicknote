@@ -152,6 +152,16 @@ fn query(conn: &Connection, sql: &str, args: Vec<String>) -> rusqlite::Result<Ve
     rows.collect()
 }
 
+/// 没完成的，加上 since 以后记过或完成过的（一句话改待办、随口问用）
+pub fn recent(conn: &Connection, since: NaiveDateTime) -> rusqlite::Result<Vec<Item>> {
+    let s = fmt_dt(since);
+    query(
+        conn,
+        "SELECT * FROM items WHERE done = 0 OR created_at >= ? OR done_at >= ? ORDER BY id DESC LIMIT 3000",
+        vec![s.clone(), s],
+    )
+}
+
 /// 主窗口的列表。view: today / upcoming / later / all / done / search
 /// - today：今天到期的、已过期的，加上置顶的
 /// - upcoming（接下来）：所有有时间的待办，按时间排

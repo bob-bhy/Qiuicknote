@@ -3,6 +3,7 @@ const { listen } = window.__TAURI__.event;
 const inp = document.getElementById('inp');
 const hint = document.getElementById('hint');
 const pv = document.getElementById('preview-cap');
+const capBox = document.querySelector('.cap-box');
 let busy = false;
 
 function setHint(text, cls = '') {
@@ -10,13 +11,38 @@ function setHint(text, cls = '') {
   hint.className = 'cap-hint ' + cls;
 }
 
+// 改待办、随口问的面板：窗口跟着变高
+const ask = askPanel(document.getElementById('cap-panel'), {
+  onNew: (raw) => save(raw),
+  onApplied: (changes) => {
+    busy = true;
+    setHint(changedText(changes), 'ok');
+    setTimeout(hide, 1200);
+  },
+  onResize: fitWindow,
+});
+
+function fitWindow() {
+  const open = !!ask.state;
+  document.body.classList.toggle('has-panel', open);
+  if (open) {
+    const st = ask.state;
+    if (st.loading) setHint('Esc 取消');
+    else if (st.kind === 'edit') setHint(ask.canApply() ? '回车确认 · Esc 取消' : 'Esc 取消');
+    else setHint('可以接着问 · 回车关闭');
+  }
+  invoke('fit_capture', { height: open ? capBox.offsetHeight + 2 : 96 });
+}
+
+// 窗口一出来就能打字：输入框在关窗时清空，这里不再清，免得把刚打的字吞掉
 async function onOpen() {
   busy = false;
+  ask.close();
   setHint('回车保存 · Esc 取消');
-  const pre = await invoke('capture_prefill');
-  inp.value = pre || '';
   inp.focus();
-  if (pre) {
+  const pre = await invoke('capture_prefill');
+  if (pre && !inp.value.trim()) {
+    inp.value = pre;
     inp.select();
     setHint('已带入刚复制的内容 · 回车保存');
   }
@@ -24,28 +50,25 @@ async function onOpen() {
 }
 
 function hide() {
+  inp.value = '';
+  pv.innerHTML = '';
   invoke('hide_window', { label: 'capture' });
 }
 
-// 边输入边预览会排到哪里
+// 边输入边预览会排到哪里；要改已有待办或者在提问的，提示回车以后会做什么
 let timer;
 async function updatePreview() {
   const v = inp.value.trim();
   if (!v) { pv.innerHTML = ''; return; }
-  const p = await invoke('preview_item', { raw: v, onDate: null });
-  if (inp.value.trim() === v) pv.innerHTML = previewText(p);
+  const kind = await invoke('input_intent', { raw: v });
+  const html = kind === 'new' ? previewText(await invoke('preview_item', { raw: v, onDate: null })) : intentPreview(kind);
+  if (inp.value.trim() === v) pv.innerHTML = html;
 }
 inp.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(updatePreview, 120); });
 
 listen('capture-open', onOpen);
 
-inp.addEventListener('keydown', async (e) => {
-  if (e.key === 'Escape') { hide(); return; }
-  // 中文输入法选字时按的回车不算保存
-  if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
-  e.preventDefault();
-  const v = inp.value.trim();
-  if (!v || busy) return;
+async function save(v) {
   busy = true;
   try {
     const today = ymd(new Date());
@@ -59,9 +82,36 @@ inp.addEventListener('keydown', async (e) => {
     inp.value = '';
     setTimeout(hide, streak ? 1500 : 900);
   } catch (err) {
+    inp.value = v;
     setHint('保存失败：' + err, 'err');
     busy = false;
   }
+}
+
+inp.addEventListener('keydown', async (e) => {
+  if (e.key === 'Escape') { hide(); return; }
+  // 中文输入法选字时按的回车不算保存
+  if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+  e.preventDefault();
+  const v = inp.value.trim();
+  if (busy) return;
+  if (!v) {
+    // 面板开着时直接回车：确认修改，或者关掉回答
+    if (ask.canApply()) ask.apply();
+    else if (ask.state && ask.state.kind === 'ask' && !ask.state.loading) hide();
+    return;
+  }
+  const kind = await invoke('input_intent', { raw: v });
+  pv.innerHTML = '';
+  if (kind === 'new') {
+    ask.close();
+    return save(v);
+  }
+  inp.value = '';
+  ask.start(kind, v);
 });
+
+// 点了面板里的按钮、勾选框以后，焦点回到输入框，回车、Esc 照样能用
+document.getElementById('cap-panel').addEventListener('click', () => setTimeout(() => inp.focus(), 0));
 
 window.addEventListener('blur', () => { if (!busy) hide(); });

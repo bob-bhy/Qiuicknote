@@ -332,6 +332,50 @@
     await sleep(600);
     return 'ok';
   });
+  // ---------- 一句话改待办、随口问（同样走本地规则） ----------
+  await step('判断是新记、要改还是在问', async () => {
+    const cases = [['下周三给 GB-LC 报价', 'new'], ['把 IL-SLA 的跟进改到周五', 'edit'], ['GB-LC 最近我都做了什么', 'ask'], ['问一下 GB-LC 要几台？', 'new']];
+    for (const [raw, want] of cases) {
+      const got = await invoke('input_intent', { raw });
+      if (got !== want) throw new Error(`「${raw}」应该是 ${want}，实际 ${got}`);
+    }
+    return cases.length + ' 句';
+  });
+  const dayAfter = (n, hm) => { const d = new Date(); d.setDate(d.getDate() + n); return `${ymd(d)} ${hm}:00`; };
+  await step('一句话改待办 → 确认 → 撤销', async () => {
+    const it = await invoke('add_item', { raw: '后天上午10点 跟进 QA-TEST' });
+    const q = document.getElementById('quick');
+    q.value = '把 QA-TEST 的跟进改到大后天';
+    press(q, 'Enter');
+    await sleep(1200);
+    const row = document.querySelector('#ask-box .ap-row');
+    if (!row || !row.textContent.includes('QA-TEST')) throw new Error('没有列出要改的待办：' + document.getElementById('ask-box').textContent.trim().slice(0, 80));
+    press(q, 'Enter');
+    await sleep(900);
+    const after = (await items('all')).find((i) => i.id === it.id);
+    if (after.due_at !== dayAfter(3, '10:00')) throw new Error('时间没改对：' + after.due_at);
+    if (document.querySelector('#ask-box .ask-panel')) throw new Error('改完面板没关');
+    const undo = document.querySelector('#toast .toast-btn');
+    if (!undo) throw new Error('提示里没有撤销');
+    undo.click();
+    await sleep(900);
+    const back = (await items('all')).find((i) => i.id === it.id);
+    if (back.due_at !== dayAfter(2, '10:00')) throw new Error('撤销后时间不对：' + back.due_at);
+    return `${row.querySelector('.ap-ch').textContent.trim()}`;
+  });
+  await step('随口问', async () => {
+    const q = document.getElementById('quick');
+    q.value = 'QA-TEST 最近我都做了什么';
+    press(q, 'Enter');
+    await sleep(1200);
+    const ans = document.querySelector('#ask-box .ap-ans');
+    if (!ans || !ans.textContent.includes('QA-TEST')) throw new Error('没有回答：' + document.getElementById('ask-box').textContent.trim().slice(0, 80));
+    if (!document.querySelector('#ask-box .ap-it')) throw new Error('回答下面没有列出相关待办');
+    document.querySelector('#ask-box [data-aa="close"]').click();
+    await sleep(300);
+    if (document.querySelector('#ask-box .ask-panel')) throw new Error('关不掉');
+    return ans.textContent.slice(0, 40);
+  });
   await step('list rendered', async () => {
     const n = document.querySelectorAll('#list .item').length;
     if (!n) throw new Error('列表没显示');

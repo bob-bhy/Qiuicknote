@@ -627,17 +627,44 @@ let pvTimer;
 async function updatePreview() {
   const v = quick.value.trim();
   if (!v) { previewEl.innerHTML = ''; return; }
-  const p = await invoke('preview_item', { raw: v, onDate: state.view === 'calendar' ? state.calSel : null });
-  if (quick.value.trim() === v) previewEl.innerHTML = previewText(p);
+  const kind = await invoke('input_intent', { raw: v });
+  const html = kind === 'new'
+    ? previewText(await invoke('preview_item', { raw: v, onDate: state.view === 'calendar' ? state.calSel : null }))
+    : intentPreview(kind);
+  if (quick.value.trim() === v) previewEl.innerHTML = html;
 }
 quick.addEventListener('input', () => { clearTimeout(pvTimer); pvTimer = setTimeout(updatePreview, 120); });
+
+// 一句话改待办、随口问：结果显示在输入框下面
+const askBox = askPanel($('ask-box'), {
+  onNew: (raw) => addNew(raw),
+  onApplied: (changes) => {
+    const undo = undoChanges(changes);
+    const first = changes.find((c) => c.action !== 'delete' && c.action !== 'done');
+    if (first) flash(first.item.id);
+    toast(changedText(changes), false, undo ? { action: { label: '撤销', fn: async () => { await undo(); toast('已撤销'); } } } : {});
+    quick.focus();
+  },
+  onReveal: (it) => revealItem(it),
+});
 
 quick.addEventListener('keydown', async (e) => {
   if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
   const v = quick.value.trim();
-  if (!v) return;
+  if (!v) {
+    // 面板开着时直接回车：确认修改
+    if (askBox.canApply()) askBox.apply();
+    return;
+  }
   quick.value = '';
   previewEl.innerHTML = '';
+  const kind = await invoke('input_intent', { raw: v });
+  if (kind !== 'new') return askBox.start(kind, v);
+  askBox.close();
+  addNew(v);
+});
+
+async function addNew(v) {
   nextExample();
   const before = state.stats;
   try {
@@ -647,7 +674,22 @@ quick.addEventListener('keydown', async (e) => {
     quick.value = v;
     toast(String(err), true);
   }
-});
+}
+
+function flash(id) {
+  state.flashId = id;
+  setTimeout(() => { if (state.flashId === id) state.flashId = null; }, 2200);
+}
+
+// 点了回答里的某条：跳到它所在的视图并高亮
+async function revealItem(it) {
+  state.view = it.done ? 'done' : targetView(it);
+  state.category = '';
+  state.query = '';
+  $('search').value = '';
+  flash(it.id);
+  await refresh();
+}
 
 // 记完以后跳到这条所在的视图，并高亮一下
 async function showNewItem(it, before) {
@@ -690,6 +732,8 @@ const EXAMPLES = [
   '记一条，比如：周五前 L-SLA-261126-FT 要发货',
   '记一条，比如：月底前整理服务器报价单',
   '记一条，比如：后天下午 3 点和客户开会',
+  '也可以问：GB-LC 最近我都做了什么？',
+  '也可以改：把 IL-SLA 的跟进改到周五',
 ];
 let exampleIdx = 0;
 function nextExample() {
@@ -733,6 +777,7 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key === 'Escape' && e.target === quick) {
     quick.value = '';
     previewEl.innerHTML = '';
+    askBox.close();
     quick.blur();
   }
 });
