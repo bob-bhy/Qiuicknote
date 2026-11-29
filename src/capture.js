@@ -62,6 +62,10 @@ function fitWindow() {
 // 窗口一出来就能打字：输入框在关窗时清空，这里不再清，免得把刚打的字吞掉
 async function onOpen() {
   busy = false;
+  // 弹出来时轻轻放大、淡入
+  capBox.classList.remove('pop');
+  void capBox.offsetWidth;
+  capBox.classList.add('pop');
   ask.close();
   showMsg('');
   setHint('回车保存 · Esc 取消');

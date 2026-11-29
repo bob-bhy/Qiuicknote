@@ -142,6 +142,7 @@ list.addEventListener('click', async (e) => {
       mode = 'at:' + v.replace('T', ' ');
     }
     try {
+      await awayToTray(sb.closest('.rem'));
       await invoke('snooze_item', { id, mode });
       moreOpen.delete(id);
     } catch (err) {
@@ -158,10 +159,31 @@ list.addEventListener('click', async (e) => {
     refresh();
     return;
   }
-  if (act === 'done') await invoke('complete_item', { id });
-  else await invoke('snooze_item', { id, mode: act });
+  const card = btn.closest('.rem');
+  if (act === 'done') {
+    card.classList.add('rem-done');
+    await sleep(260);
+    await invoke('complete_item', { id });
+  } else {
+    await awayToTray(card);
+    await invoke('snooze_item', { id, mode: act });
+  }
   // 列表刷新由 items-changed 事件触发
 });
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// 稍后再说：这张卡片缩小、往右下角（托盘那边）飞走
+function awayToTray(card) {
+  if (!card || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) return Promise.resolve();
+  const a = card.animate(
+    [
+      { transform: 'none', opacity: 1 },
+      { transform: 'translate(60px, 40px) scale(.35)', opacity: 0 },
+    ],
+    { duration: 300, easing: 'cubic-bezier(.5,0,.75,0)', fill: 'forwards' },
+  );
+  return new Promise((r) => { a.onfinish = r; setTimeout(r, 400); });
+}
 
 document.getElementById('collapse').addEventListener('click', () => {
   collapsed = true;
@@ -169,7 +191,13 @@ document.getElementById('collapse').addEventListener('click', () => {
 });
 
 // 新的一轮提醒到点：即使之前收起了，也重新弹出来
-listen('reminder-open', () => { collapsed = false; beep(); refresh(); });
+// 弹出来时从右边滑进来
+function slideIn() {
+  const box = document.getElementById('wrap');
+  if (!box || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) return;
+  box.animate([{ transform: 'translateX(28px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 320, easing: 'cubic-bezier(.2,.8,.2,1)' });
+}
+listen('reminder-open', () => { collapsed = false; beep(); refresh().then(slideIn); });
 listen('items-changed', refresh);
 setInterval(refresh, 60000);
 refresh();
