@@ -88,9 +88,9 @@ const PERIOD: &str = "早上|早晨|上午|中午|下午|傍晚|晚上|今晚|�
 static RE_YMD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})[日号]?").unwrap());
 static RE_MD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!("({NUM})月({NUM})[日号]?")).unwrap());
+    LazyLock::new(|| Regex::new(&format!(r"({NUM})\s*月\s*({NUM})\s*[日号]?")).unwrap());
 static RE_NDAYS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!("({NUM})天[以之]?后")).unwrap());
+    LazyLock::new(|| Regex::new(&format!(r"({NUM})\s*天[以之]?后")).unwrap());
 static RE_REL_TIME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("({NUM}|半)个?(小时|分钟)[以之]?后")).unwrap());
 static RE_WEEK: LazyLock<Regex> = LazyLock::new(|| {
@@ -104,10 +104,10 @@ static RE_REL_DAY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new("(大后天|后天|明天|明日|明早|明晚|今天|今日|今早|今晚)").unwrap()
 });
 static RE_MONTH_END: LazyLock<Regex> = LazyLock::new(|| Regex::new("(下个?)?月[底末]").unwrap());
-static RE_DAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("({NUM})[号日]")).unwrap());
+static RE_DAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"({NUM})\s*[号日]")).unwrap());
 static RE_COLON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,2})[:：](\d{2})").unwrap());
 static RE_CN_TIME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!("({PERIOD})?\\s*({NUM})点(半|整|{NUM}分?)?")).unwrap()
+    Regex::new(&format!("({PERIOD})?\\s*({NUM})\\s*点(半|整|\\s*{NUM}\\s*分?)?")).unwrap()
 });
 static RE_PERIOD: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("({PERIOD})")).unwrap());
 static RE_DEADLINE: LazyLock<Regex> =
@@ -323,7 +323,7 @@ fn find_time(text: &str, period: Option<&str>) -> Option<(NaiveTime, usize)> {
         let m = match c.get(3).map(|m| m.as_str()) {
             Some("半") => 30,
             Some("整") | None => 0,
-            Some(s) => cn_num(s.trim_end_matches('分')).unwrap_or(0),
+            Some(s) => cn_num(s.trim().trim_end_matches('分').trim()).unwrap_or(0),
         };
         let h = adjust_hour(h, own_period.or(period));
         if let Some(t) = NaiveTime::from_hms_opt(h, m, 0) {
@@ -374,7 +374,7 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Parsed {
 
     p.deadline = RE_DEADLINE.is_match(text)
         || ends.iter().any(|&e| {
-            let rest = &text[e..];
+            let rest = text[e..].trim_start();
             rest.starts_with('前') || rest.starts_with("之前") || rest.starts_with("以前")
         });
     p.idea = RE_IDEA.is_match(text);
@@ -575,6 +575,10 @@ mod tests {
     fn times_of_day() {
         assert_eq!(plan_of("明天上午10点半开会").due_at, Some(dt("2026-11-30 10:30")));
         assert_eq!(plan_of("明天下午三点打电话").due_at, Some(dt("2026-11-30 15:00")));
+        // 数字和「点」「月」「号」之间有空格（语音、输入法常这样）
+        assert_eq!(plan_of("明天下午 5 点前给 GB-LC 报价").due_at, Some(dt("2026-11-30 17:00")));
+        assert_eq!(plan_of("12 月 5 号 10 点 30 分开会").due_at, Some(dt("2026-12-05 10:30")));
+        assert_eq!(parse("今天 23:59 前付尾款", now()).deadline, true);
         assert_eq!(plan_of("今晚八点回复邮件").due_at, Some(dt("2026-11-29 20:00")));
         assert_eq!(plan_of("周三 14:30 开会").due_at, Some(dt("2026-12-02 14:30")));
         // 只说了时刻且今天已过，算明天
