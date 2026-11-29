@@ -498,6 +498,85 @@
     await sleep(600);
     return chips.replace(/\s+/g, ' ').trim();
   });
+  // ---------- 0.10.0：全局搜索、今日聚焦、周 / 月回顾 ----------
+  await step('全局搜索：备注、子任务、已完成、周计划', async () => {
+    const a = await invoke('add_item', { raw: '明天给 ZX-QT 发合同', onDate: null });
+    await invoke('set_note', { id: a.id, note: '合同模板在共享盘，找法务 KQ-77 确认' });
+    const b = await invoke('add_item', { raw: '整理样品清单', onDate: null });
+    await invoke('sub_add', { itemId: b.id, texts: ['问 ZX-QT 要地址'], after: null });
+    const c = await invoke('add_item', { raw: 'ZX-QT 报价', onDate: null });
+    await invoke('complete_item', { id: c.id });
+    const wk = await invoke('plan_week', { week: null });
+    await invoke('plan_add', { week: wk.week, section: wk.sections[0], texts: ['ZX-QT 跟进合同'], after: null });
+    const q = document.getElementById('search');
+    q.value = 'zx-qt';
+    q.dispatchEvent(new Event('input', { bubbles: true }));
+    await sleep(1200);
+    const secs = [...document.querySelectorAll('#list .sec')].map((e) => e.textContent).join(' ');
+    if (!secs.includes('没完成') || !secs.includes('已完成') || !secs.includes('周计划')) throw new Error('分组不对：' + secs);
+    if (document.querySelectorAll('#list .item').length !== 3) throw new Error('应该找到 3 条待办');
+    if (!document.querySelector('#list .item .found')) throw new Error('没显示在子任务里找到');
+    if (!document.querySelector('#list mark')) throw new Error('没标出找到的词');
+    q.value = 'KQ-77 共享盘';
+    q.dispatchEvent(new Event('input', { bubbles: true }));
+    await sleep(1200);
+    const found = document.querySelector('#list .item .found');
+    if (document.querySelectorAll('#list .item').length !== 1 || !found || !found.textContent.startsWith('备注')) throw new Error('两个词都在备注里应该找到 1 条');
+    q.value = '合同';
+    q.dispatchEvent(new Event('input', { bubbles: true }));
+    await sleep(1200);
+    document.querySelector('#list .s-pl').click();
+    await sleep(1200);
+    const active = document.querySelector('#side .nav.active');
+    if (!active || active.dataset.view !== 'plan') throw new Error('点周计划没跳过去');
+    for (const it of [a, b, c]) await invoke('delete_item', { id: it.id });
+    return 'ok';
+  });
+  await step('今日聚焦：挑一件、换一件、做完', async () => {
+    const it = await invoke('add_item', { raw: '今天 23:59 前给 RT-NV 付尾款', onDate: null });
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await sleep(1000);
+    let card = document.querySelector('#list .focus');
+    if (!card) throw new Error('今天页没有今日聚焦');
+    if (!card.textContent.includes('RT-NV')) {
+      // 前面的步骤可能留下了更急的事：换到它为止
+      for (let i = 0; i < 8 && card && !card.textContent.includes('RT-NV') && card.querySelector('[data-act="focus-skip"]'); i++) {
+        card.querySelector('.fc-f [data-act="focus-skip"]').click();
+        await sleep(900);
+        card = document.querySelector('#list .focus');
+      }
+    }
+    if (!card.textContent.includes('RT-NV')) throw new Error('没挑到今天截止的付尾款：' + card.textContent);
+    if (!card.querySelector('.fc-why').textContent.includes('前要完成')) throw new Error('理由不对：' + card.querySelector('.fc-why').textContent);
+    card.querySelector('.fc-f [data-act="focus-done"]').click();
+    await sleep(1600);
+    card = document.querySelector('#list .focus');
+    if (!card || !card.classList.contains('done')) throw new Error('做完以后没有显示做完了');
+    card.querySelector('[data-act="focus-next"]').click();
+    await sleep(1000);
+    card = document.querySelector('#list .focus');
+    if (!card || card.classList.contains('done')) throw new Error('再挑一件没反应');
+    await invoke('reopen_item', { id: it.id });
+    await invoke('delete_item', { id: it.id });
+    return card.querySelector('.fc-t') ? card.querySelector('.fc-t').textContent : '没有别的急事';
+  });
+  await step('回顾：本周、本月、往前翻', async () => {
+    document.querySelector('#side [data-view="review"]').click();
+    await sleep(1000);
+    const card = () => document.querySelector('#list .review-card');
+    if (!card()) throw new Error('回顾页没有周回顾');
+    if (!card().querySelector('.rv-sum p').textContent) throw new Error('没有总结');
+    card().querySelector('[data-act="rev-kind"][data-kind="month"]').click();
+    await sleep(800);
+    if (!card().querySelector('h3').textContent.includes('本月')) throw new Error('没切到本月：' + card().querySelector('h3').textContent);
+    card().querySelector('[data-act="rev-go"]').click();
+    await sleep(800);
+    if (!card().querySelector('h3').textContent.includes('上月')) throw new Error('没翻到上月');
+    const r = await invoke('period_review', { period: 'week:' + ymd(new Date()) });
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await sleep(600);
+    return `本周记了 ${r.created} 条，完成 ${r.done} 件`;
+  });
   await step('list rendered', async () => {
     const n = document.querySelectorAll('#list .item').length;
     if (!n) throw new Error('列表没显示');

@@ -6,8 +6,10 @@ mod clip;
 mod db;
 mod detail;
 mod export;
+mod insight;
 mod plan;
 mod repeat;
+mod search;
 mod settings;
 mod timeparse;
 mod update;
@@ -870,6 +872,7 @@ async fn make_brief(app: &AppHandle) -> (bool, bool) {
         let _ = assist::kv_set(&db, &brief_key(t.date()), &serde_json::to_string(&out).unwrap_or_default());
     }
     BRIEF_MAKING.store(false, Ordering::SeqCst);
+    ensure_focus(app).await;
     (worth, true)
 }
 
@@ -948,6 +951,8 @@ async fn refresh_brief(app: AppHandle) -> R<BriefOut> {
 #[derive(Serialize)]
 struct BriefAlert {
     text: String,
+    /// 今日聚焦：最该先做的一件和理由
+    focus: Option<(String, String)>,
 }
 
 /// 提醒窗口里要显示的简报（9:00 弹出、还没点过的）
@@ -967,7 +972,8 @@ fn brief_alert(st: State<AppState>) -> R<Option<BriefAlert>> {
         Some(t) => t,
         None => assist::local_text(&assist::facts(&db, t, stale).map_err(es)?, t),
     };
-    Ok(Some(BriefAlert { text }))
+    let focus = insight::load(&db, t.date()).filter(|f| !f.key.is_empty()).map(|f| (f.title, f.why));
+    Ok(Some(BriefAlert { text, focus }))
 }
 
 /// 提醒窗口里简报上的按钮：open 打开「今天」；ok 知道了
@@ -985,6 +991,18 @@ fn brief_act(app: AppHandle, st: State<AppState>, act: String) -> R<()> {
     Ok(())
 }
 
+/// 记一条「跟进 IL-SLA」：今天 17:00 提醒（已经过了 16 点就一小时后），三天内不再提醒这个客户没动静
+fn follow_code(db: &Connection, cats: &[String], code: &str, t: NaiveDateTime) -> R<i64> {
+    let due = if t.hour() < 16 { t.date().and_hms_opt(17, 0, 0).unwrap() } else { timeparse::snooze_hour(t) };
+    let title = format!("跟进 {code}");
+    let plan = timeparse::plan_for(Kind::Remind, Some(due), t);
+    let id = db::insert(db, &title, &title, &plan, t).map_err(es)?;
+    let cat = if cats.iter().any(|c| c == "客户跟进") { "客户跟进" } else { "" };
+    db.execute("UPDATE items SET ai_status = 'user', category = ?2 WHERE id = ?1", rusqlite::params![id, cat]).map_err(es)?;
+    assist::dismiss(db, &format!("code:{code}"), t + chrono::Duration::days(3)).map_err(es)?;
+    Ok(id)
+}
+
 /// 拖延提醒上的按钮。key：code:IL-SLA / item:12。
 /// act：later 先不管（一周内不再提醒）；follow 今天跟进（记一条「跟进 IL-SLA」）；someday 放进稍后处理
 #[tauri::command]
@@ -998,20 +1016,7 @@ fn nudge_act(app: AppHandle, st: State<AppState>, key: String, act: String) -> R
             "later" => assist::dismiss(&db, &key, t + chrono::Duration::days(7)).map_err(es)?,
             "follow" => {
                 let code = key.strip_prefix("code:").ok_or("不是客户提醒")?;
-                // 今天 17:00 提醒；已经过了 16 点就一小时后
-                let due = if t.hour() < 16 {
-                    t.date().and_hms_opt(17, 0, 0).unwrap()
-                } else {
-                    timeparse::snooze_hour(t)
-                };
-                let title = format!("跟进 {code}");
-                let plan = timeparse::plan_for(Kind::Remind, Some(due), t);
-                let id = db::insert(&db, &title, &title, &plan, t).map_err(es)?;
-                let cat = if cats.iter().any(|c| c == "客户跟进") { "客户跟进" } else { "" };
-                db.execute("UPDATE items SET ai_status = 'user', category = ?2 WHERE id = ?1", rusqlite::params![id, cat])
-                    .map_err(es)?;
-                assist::dismiss(&db, &key, t + chrono::Duration::days(3)).map_err(es)?;
-                new_id = Some(id);
+                new_id = Some(follow_code(&db, &cats, code, t)?);
             }
             "someday" => {
                 let id: i64 = key.strip_prefix("item:").and_then(|v| v.parse().ok()).ok_or("不是待办提醒")?;
@@ -1026,6 +1031,237 @@ fn nudge_act(app: AppHandle, st: State<AppState>, key: String, act: String) -> R
     }
     emit_changed(&app);
     Ok(new_id)
+}
+
+// ---------- 全局搜索 ----------
+
+#[tauri::command]
+fn search_all(st: State<AppState>, q: String) -> R<search::Results> {
+    let db = st.db.lock().unwrap();
+    search::search(&db, &q).map_err(es)
+}
+
+// ---------- 今日聚焦 ----------
+
+#[derive(Serialize)]
+struct FocusOut {
+    focus: insight::Focus,
+    /// 聚焦的这件已经做完了
+    done: bool,
+    /// AI 正在挑，等一下会刷新
+    making: bool,
+}
+
+static FOCUS_MAKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 按本地规则挑一件（排除今天换过、做完过的）
+fn focus_local(db: &Connection, facts: &assist::Facts, t: NaiveDateTime, prev: Option<&insight::Focus>) -> R<insight::Focus> {
+    let ex = prev.map(|p| p.exclude()).unwrap_or_default();
+    let cands = insight::candidates(db, facts, t, &ex).map_err(es)?;
+    Ok(match cands.first() {
+        Some(c) => insight::Focus::from_cand(c, t, prev),
+        None => insight::Focus::empty(t, prev),
+    })
+}
+
+/// 让 AI 在候选里挑一件、写理由，挑好了存起来（期间用户又换过就不存）。返回有没有存。
+async fn focus_ai(app: &AppHandle, base: insight::Focus) -> bool {
+    use std::sync::atomic::Ordering;
+    if base.key.is_empty() || FOCUS_MAKING.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let st = app.state::<AppState>();
+    let t = now();
+    let s = st.settings.lock().unwrap().clone();
+    let cfgs = ai_cfgs(&s);
+    let prep = {
+        let db = st.db.lock().unwrap();
+        assist::facts(&db, t, s.stale_days)
+            .and_then(|f| insight::candidates(&db, &f, t, &base.exclude()).map(|c| (f, c)))
+    };
+    let mut saved = false;
+    if let (Ok((facts, cands)), false) = (prep, cfgs.is_empty()) {
+        if !cands.is_empty() {
+            let (sys, user) = insight::focus_prompt(&cands, &facts, t);
+            match ai::chat_any(&cfgs, &sys, &user, 0.3, 30).await {
+                Ok(text) => {
+                    if let Some((k, why)) = insight::parse_pick(&text, cands.len()) {
+                        let mut f = insight::Focus::from_cand(&cands[k], t, Some(&base));
+                        if !why.is_empty() {
+                            f.why = why;
+                        }
+                        f.ai = true;
+                        let db = st.db.lock().unwrap();
+                        let cur = insight::load(&db, t.date());
+                        if cur.map(|c| c.at == base.at && c.key == base.key).unwrap_or(true) {
+                            saved = insight::save(&db, t.date(), &f).is_ok();
+                        }
+                    }
+                }
+                Err(e) => eprintln!("今日聚焦 AI 失败：{e}"),
+            }
+        }
+    }
+    FOCUS_MAKING.store(false, Ordering::SeqCst);
+    saved
+}
+
+fn focus_out(db: &Connection, f: insight::Focus, facts: &assist::Facts, making: bool) -> R<FocusOut> {
+    let done = insight::state(db, &f, facts).map_err(es)? == insight::State::Done;
+    Ok(FocusOut { focus: f, done, making })
+}
+
+/// 今天还没挑今日聚焦的话挑一件（9:00 的简报里会带上）
+async fn ensure_focus(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let t = now();
+    let stale = st.settings.lock().unwrap().stale_days;
+    let base = {
+        let db = st.db.lock().unwrap();
+        let Ok(facts) = assist::facts(&db, t, stale) else { return };
+        let stored = insight::load(&db, t.date());
+        if let Some(f) = &stored {
+            if insight::state(&db, f, &facts).map(|s| s != insight::State::Gone).unwrap_or(true) {
+                return;
+            }
+        }
+        let Ok(f) = focus_local(&db, &facts, t, stored.as_ref()) else { return };
+        let _ = insight::save(&db, t.date(), &f);
+        f
+    };
+    if focus_ai(app, base).await {
+        let _ = app.emit("focus-changed", ());
+    }
+}
+
+/// 「今天」页上的今日聚焦。今天还没挑过（或者那件删了）就先按本地规则挑一件，有 AI 的话在后台让 AI 重新挑。
+#[tauri::command]
+fn focus_get(app: AppHandle, st: State<AppState>) -> R<FocusOut> {
+    let t = now();
+    let (stale, has_ai) = {
+        let s = st.settings.lock().unwrap();
+        (s.stale_days, !ai_cfgs(&s).is_empty())
+    };
+    let db = st.db.lock().unwrap();
+    let facts = assist::facts(&db, t, stale).map_err(es)?;
+    let stored = insight::load(&db, t.date());
+    if let Some(f) = &stored {
+        if insight::state(&db, f, &facts).map_err(es)? != insight::State::Gone {
+            let making = !f.ai && has_ai && FOCUS_MAKING.load(std::sync::atomic::Ordering::SeqCst);
+            return focus_out(&db, f.clone(), &facts, making);
+        }
+    }
+    let f = focus_local(&db, &facts, t, stored.as_ref())?;
+    insight::save(&db, t.date(), &f).map_err(es)?;
+    let making = has_ai && !f.key.is_empty();
+    if making {
+        let (app2, base) = (app.clone(), f.clone());
+        tauri::async_runtime::spawn(async move {
+            if focus_ai(&app2, base).await {
+                let _ = app2.emit("focus-changed", ());
+            }
+        });
+    }
+    focus_out(&db, f, &facts, making)
+}
+
+/// 今日聚焦上的按钮：skip 换一件；next 做完了再挑一件；reset 换过的都放回来重新挑；follow 客户没动静的，记一条今天跟进
+#[tauri::command]
+async fn focus_act(app: AppHandle, act: String) -> R<FocusOut> {
+    let st = app.state::<AppState>();
+    let t = now();
+    let s = st.settings.lock().unwrap().clone();
+    let has_ai = !ai_cfgs(&s).is_empty();
+    let base = {
+        let db = st.db.lock().unwrap();
+        let facts = assist::facts(&db, t, s.stale_days).map_err(es)?;
+        let mut prev = insight::load(&db, t.date()).unwrap_or_else(|| insight::Focus::empty(t, None));
+        match act.as_str() {
+            "follow" => {
+                if prev.code.is_empty() {
+                    return Err("这一件不是客户跟进".into());
+                }
+                let id = follow_code(&db, &s.categories, &prev.code, t)?;
+                prev.key = format!("item:{id}");
+                prev.item_id = Some(id);
+                prev.at = timeparse::fmt_dt(t);
+                insight::save(&db, t.date(), &prev).map_err(es)?;
+                drop(db);
+                emit_changed(&app);
+                let db = st.db.lock().unwrap();
+                let facts = assist::facts(&db, t, s.stale_days).map_err(es)?;
+                return focus_out(&db, prev, &facts, false);
+            }
+            "skip" if !prev.key.is_empty() => prev.skipped.push(prev.key.clone()),
+            "next" if !prev.key.is_empty() => prev.finished.push(prev.key.clone()),
+            "reset" => prev.skipped.clear(),
+            _ => {}
+        }
+        let f = focus_local(&db, &facts, t, Some(&prev))?;
+        insight::save(&db, t.date(), &f).map_err(es)?;
+        f
+    };
+    if has_ai {
+        focus_ai(&app, base).await;
+    }
+    let db = st.db.lock().unwrap();
+    let facts = assist::facts(&db, t, s.stale_days).map_err(es)?;
+    let f = insight::load(&db, t.date()).unwrap_or_else(|| insight::Focus::empty(t, None));
+    focus_out(&db, f, &facts, false)
+}
+
+// ---------- 周期回顾 ----------
+
+#[derive(Serialize)]
+struct ReviewOut {
+    #[serde(flatten)]
+    review: insight::Review,
+    text: String,
+    ai: bool,
+    at: Option<String>,
+    /// AI 写完以后数据又变了
+    outdated: bool,
+}
+
+fn review_out(db: &Connection, key: &str) -> R<ReviewOut> {
+    let t = now();
+    let p = insight::period(key)
+        .or_else(|| insight::period(&format!("week:{}", t.date())))
+        .ok_or("不认识的周期")?;
+    let r = insight::review(db, &p, t).map_err(es)?;
+    let saved = insight::load_summary(db, &p.key);
+    Ok(match saved {
+        Some(s) => ReviewOut { outdated: s.sig != r.signature(), text: s.text, ai: true, at: Some(s.at), review: r },
+        None => ReviewOut { text: insight::local_summary(&r), ai: false, at: None, outdated: false, review: r },
+    })
+}
+
+/// 回顾页上一周 / 一个月的回顾。period：week:YYYY-MM-DD / month:YYYY-MM
+#[tauri::command]
+fn period_review(st: State<AppState>, period: String) -> R<ReviewOut> {
+    let db = st.db.lock().unwrap();
+    review_out(&db, &period)
+}
+
+/// 让 AI 写这一周 / 这个月的总结
+#[tauri::command]
+async fn review_summarize(app: AppHandle, period: String) -> R<ReviewOut> {
+    let st = app.state::<AppState>();
+    let cfgs = ai_cfgs(&st.settings.lock().unwrap());
+    if cfgs.is_empty() {
+        return Err("还没设置 AI：在设置里填好 AI 的 Key 就能让 AI 写总结".into());
+    }
+    let p = insight::period(&period).ok_or("不认识的周期")?;
+    let r = {
+        let db = st.db.lock().unwrap();
+        insight::review(&db, &p, now()).map_err(es)?
+    };
+    let (sys, user) = insight::review_prompt(&r);
+    let text = ai::chat_any(&cfgs, &sys, &user, 0.5, 60).await?;
+    let text = insight::clean_summary(&text).ok_or("AI 没写出内容，再试一次")?;
+    let db = st.db.lock().unwrap();
+    insight::save_summary(&db, &p.key, &insight::Summary { text, at: timeparse::fmt_dt(now()), sig: r.signature() }).map_err(es)?;
+    review_out(&db, &p.key)
 }
 
 // ---------- AI 起草周计划 ----------
@@ -1985,9 +2221,9 @@ async fn selftest_report(app: AppHandle, ok: bool, log: String) {
 fn start_selftest_watchdog() {
     if let Some(p) = selftest_path() {
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(90));
+            std::thread::sleep(Duration::from_secs(150));
             let at = SELFTEST_AT.lock().map(|s| s.clone()).unwrap_or_default();
-            let _ = std::fs::write(&p, format!("TIMEOUT：90 秒内界面没有报告结果（命令调用可能卡住了）\n{at}\n"));
+            let _ = std::fs::write(&p, format!("TIMEOUT：150 秒内界面没有报告结果（命令调用可能卡住了）\n{at}\n"));
             std::process::exit(3);
         });
     }
@@ -2117,6 +2353,11 @@ pub fn run() {
             fake_mic,
             daily_brief,
             refresh_brief,
+            search_all,
+            focus_get,
+            focus_act,
+            period_review,
+            review_summarize,
             brief_alert,
             brief_act,
             nudge_act,

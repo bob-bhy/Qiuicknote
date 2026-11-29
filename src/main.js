@@ -54,6 +54,8 @@ const state = {
   planWeek: null, planData: null, planNew: null, planEdit: null, planRemind: null,
   // AI 助手：今日简报、起草周计划的面板
   brief: null, planDraft: null,
+  // 0.10：今日聚焦、周 / 月回顾、全局搜索
+  focus: null, revPeriod: null, revMore: false, revData: null, searchScope: 'all', searchMore: false, searchData: null,
 };
 const $ = (id) => document.getElementById(id);
 const listEl = $('list');
@@ -325,7 +327,7 @@ function row(it, timeOnly = false) {
   meta += detailChips(it);
   const title = state.titleEdit === it.id
     ? `<input class="title-input" value="${esc(it.title)}" maxlength="200" />`
-    : `<span class="title" data-act="title" title="点击修改标题">${esc(it.title)}</span>${it.pinned && !it.done ? `<span class="pin-mark" title="已置顶">${icon('pin')}</span>` : ''}`;
+    : `<span class="title" data-act="title" title="点击修改标题">${esc(it.title)}</span>${it.pinned && !it.done ? `<span class="pin-mark" title="已置顶">${icon('pin')}</span>` : ''}${!it.done && isFocusItem(it.id) ? `<span class="focus-mark" title="今日聚焦：先做这件">${icon('target')}</span>` : ''}`;
   const del = state.confirmDel === it.id
     ? '<button class="mini danger" data-act="del">确认删除</button>'
     : actBtn('del', 'trash', '删除', 'danger');
@@ -336,6 +338,7 @@ function row(it, timeOnly = false) {
   let h = `<div class="${cls}" data-id="${it.id}">
     <button class="check" data-act="${it.done ? 'reopen' : 'done'}" title="${it.done ? '恢复' : '完成'}">${icon('check')}</button>
     <div class="body"><div>${title}</div><div class="meta">${meta}</div>`;
+  if (it.found && it.found.length) h += `<div class="found">${it.found.map((f) => `<span>${esc(f)}</span>`).join('')}</div>`;
   if (state.detailId === it.id) h += detailPanel(it);
   if (state.editing === it.id) h += editForm(it);
   return h + `</div><div class="acts ${state.confirmDel === it.id ? 'show' : ''}">${acts}</div></div>`;
@@ -485,7 +488,8 @@ async function renderList() {
   if (state.view === 'calendar' && !state.query) return renderCalendar();
   if (state.view === 'review' && !state.query) return renderReview();
   if (state.view === 'plan' && !state.query) return renderPlan();
-  const view = state.query ? 'search' : state.view;
+  if (state.query) return renderSearch();
+  const view = state.view;
   const items = await invoke('list_items', { view, category: state.category || null, query: state.query || null });
   await loadDetail(items);
   if (tok !== renderSeq) return;
@@ -494,7 +498,7 @@ async function renderList() {
     renderHead();
   }
   let h = banners();
-  if (view === 'today' && !state.category) h += await briefCard();
+  if (view === 'today' && !state.category) h += (await focusCard()) + (await briefCard());
   if (tok !== renderSeq) return;
   if (!items.length) h += emptyState();
   else if (view === 'today' && !state.category) h += todayGroups(items);
@@ -543,6 +547,18 @@ document.querySelector('.page').addEventListener('click', async (e) => {
   if (act === 'cal-today') { state.calMonth = null; state.calSel = null; await renderCalendar(); return renderHead(); }
   if (act === 'cal-day') { state.calSel = btn.dataset.date; updatePreview(); return renderCalendar(); }
   if (act === 'heat-mode') { state.heatMode = btn.dataset.mode; return renderReview(); }
+  if (act.startsWith('focus-')) {
+    try { await focusAction(act, btn); } catch (err) { toast(String(err), true); renderList(); }
+    return;
+  }
+  if (act.startsWith('rev-')) {
+    try { await reviewAction(act, btn); } catch (err) { toast(String(err), true); renderReview(); }
+    return;
+  }
+  if (act.startsWith('s-')) {
+    try { await searchAction(act, btn); } catch (err) { toast(String(err), true); }
+    return;
+  }
   if (act.startsWith('brief-') || act.startsWith('nudge-')) {
     try { await assistAction(act, btn); } catch (err) { toast(String(err), true); }
     return;
@@ -634,8 +650,11 @@ async function completeItem(itemEl, id) {
   const c = await invoke('counts');
   // 重复的：已经排好下一次
   if (next) state.justCleared = false;
-  const msg = next ? `完成了 · 下一次 ${fmtWhen(next)}` : last ? '今天的事都做完了' : `完成了 · 今天第 ${c.done_today} 件`;
+  const focus = isFocusItem(id);
+  const msg = focus ? '做完了今天最重要的一件' + (next ? ` · 下一次 ${fmtWhen(next)}` : '')
+    : next ? `完成了 · 下一次 ${fmtWhen(next)}` : last ? '今天的事都做完了' : `完成了 · 今天第 ${c.done_today} 件`;
   toast(msg, false, {
+    icon: focus ? 'award' : undefined,
     action: {
       label: '撤销',
       fn: async () => {
@@ -818,7 +837,9 @@ let searchTimer;
 $('search').addEventListener('input', (e) => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
-    state.query = e.target.value.trim();
+    const q = e.target.value.trim();
+    if (q !== state.query) { state.searchScope = 'all'; state.searchMore = false; }
+    state.query = q;
     if (['settings', 'calendar', 'review', 'plan'].includes(state.view)) state.view = 'all';
     state.editing = null;
     state.titleEdit = null;
@@ -1245,6 +1266,8 @@ async function renderReview() {
     tile('checkCircle', '本周完成', s.week_done, '件', `今天完成 ${doneToday} 件`) +
     tile('clock', '按时完成', rate, s.on_time_rate == null ? '' : '%', s.on_time_rate == null ? '最近 30 天还没有数据' : '最近 30 天') +
     '</div>';
+  h += await periodCard();
+  if (tok !== renderSeq) return;
 
   // 热力图：格子大小固定，宽度能放几周就放几周
   const avail = listEl.clientWidth - 40 - 28;
