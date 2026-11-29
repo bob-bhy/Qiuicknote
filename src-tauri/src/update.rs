@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const LATEST: &str = "https://api.github.com/repos/bob-bhy/Qiuicknote/releases/latest";
+/// GitHub 接口限流（同一个网络出口每小时 60 次）时改用发布页：它会跳转到最新版本的地址。
+const LATEST_PAGE: &str = "https://github.com/bob-bhy/Qiuicknote/releases/latest";
+const DOWNLOAD: &str = "https://github.com/bob-bhy/Qiuicknote/releases/download";
 const UA: &str = "QuickNote-updater";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -111,10 +114,40 @@ pub async fn check(current: &str) -> Result<Option<Found>, String> {
         return Ok(None);
     }
     if !resp.status().is_success() {
-        return Err(format!("GitHub 返回错误 {}", resp.status()));
+        let status = resp.status();
+        return check_via_page(current).await.map_err(|e| format!("GitHub 返回错误 {status}；{e}"));
     }
     let text = resp.text().await.map_err(|e| e.to_string())?;
     find_in(&text, current, this_os())
+}
+
+async fn check_via_page(current: &str) -> Result<Option<Found>, String> {
+    let resp = client(30)?.get(LATEST_PAGE).send().await.map_err(|e| format!("连不上 GitHub：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("发布页返回错误 {}", resp.status()));
+    }
+    Ok(tag_from_url(resp.url().as_str()).and_then(|tag| found_from_tag(&tag, current, this_os())))
+}
+
+/// 发布页跳转后的地址形如 …/releases/tag/v0.2.1；还没有发布过时只跳到 …/releases。
+fn tag_from_url(url: &str) -> Option<String> {
+    let tag = url.split("/releases/tag/").nth(1)?.split(['?', '#', '/']).next()?;
+    (!tag.is_empty()).then(|| tag.to_string())
+}
+
+/// 只知道版本号时，按打包时固定的文件名拼出下载地址。
+fn found_from_tag(tag: &str, current: &str, os: Os) -> Option<Found> {
+    let (latest, cur) = (version_of(tag)?, version_of(current)?);
+    if latest <= cur {
+        return None;
+    }
+    let name = match os {
+        Os::Windows => format!("QuickNote_{latest}_x64-setup.exe"),
+        Os::Mac => format!("QuickNote_{latest}_universal.dmg"),
+        Os::Other => return None,
+    };
+    let asset = Asset { browser_download_url: format!("{DOWNLOAD}/{tag}/{name}"), name, size: 0, digest: None };
+    Some(Found { version: latest.to_string(), notes: String::new(), asset })
 }
 
 fn verify(bytes: &[u8], asset: &Asset) -> Result<(), String> {
@@ -286,6 +319,20 @@ mod tests {
         assert!(find_in(SAMPLE, "0.2.9", Os::Other).unwrap().is_none());
         let pre = SAMPLE.replace("\"prerelease\": false", "\"prerelease\": true");
         assert!(find_in(&pre, "0.2.0", Os::Windows).unwrap().is_none());
+    }
+
+    #[test]
+    fn falls_back_to_release_page() {
+        assert_eq!(tag_from_url("https://github.com/bob-bhy/Qiuicknote/releases/tag/v0.3.0").as_deref(), Some("v0.3.0"));
+        assert_eq!(tag_from_url("https://github.com/bob-bhy/Qiuicknote/releases"), None);
+        let f = found_from_tag("v0.3.0", "0.2.0", Os::Windows).unwrap();
+        assert_eq!(
+            f.asset.browser_download_url,
+            "https://github.com/bob-bhy/Qiuicknote/releases/download/v0.3.0/QuickNote_0.3.0_x64-setup.exe"
+        );
+        let m = found_from_tag("v0.3.0", "0.2.0", Os::Mac).unwrap();
+        assert_eq!(m.asset.name, "QuickNote_0.3.0_universal.dmg");
+        assert!(found_from_tag("v0.2.0", "0.2.0", Os::Windows).is_none());
     }
 
     #[test]
