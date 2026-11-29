@@ -107,7 +107,9 @@ fn update_tray(app: &AppHandle) {
         let c = db::counts(&db, now()).unwrap_or_default();
         (c.overdue, c.today)
     };
-    if let Some(item) = st.tray_status.lock().unwrap().as_ref() {
+    // 先把菜单项拿出来再改字：改菜单要回到主线程去做，不能拿着锁等（Mac 上会和主线程互相等住）
+    let status = st.tray_status.lock().unwrap().clone();
+    if let Some(item) = status {
         let text = match (today, n) {
             (0, _) => "今天没有要做的事了".to_string(),
             (t, 0) => format!("今天还有 {t} 件事"),
@@ -217,7 +219,8 @@ fn set_autostart(app: &AppHandle, on: bool) -> R<()> {
         s.autostart = on;
         settings::save(&st.settings_path, &s)?;
     }
-    if let Some(item) = st.tray_auto.lock().unwrap().as_ref() {
+    let auto = st.tray_auto.lock().unwrap().clone();
+    if let Some(item) = auto {
         let _ = item.set_checked(on);
     }
     let _ = app.emit("settings-changed", ());
@@ -1749,6 +1752,14 @@ fn ping_sync() -> String {
     "pong".into()
 }
 
+/// 自检进行到哪一步了（卡住时写进结果里，方便知道是哪一步）
+static SELFTEST_AT: Mutex<String> = Mutex::new(String::new());
+
+#[tauri::command]
+async fn selftest_step(log: String) {
+    *SELFTEST_AT.lock().unwrap() = log;
+}
+
 #[tauri::command]
 async fn selftest_report(app: AppHandle, ok: bool, log: String) {
     if let Some(p) = selftest_path() {
@@ -1761,7 +1772,8 @@ fn start_selftest_watchdog() {
     if let Some(p) = selftest_path() {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(90));
-            let _ = std::fs::write(&p, "TIMEOUT：90 秒内界面没有报告结果（命令调用可能卡住了）\n");
+            let at = SELFTEST_AT.lock().map(|s| s.clone()).unwrap_or_default();
+            let _ = std::fs::write(&p, format!("TIMEOUT：90 秒内界面没有报告结果（命令调用可能卡住了）\n{at}\n"));
             std::process::exit(3);
         });
     }
@@ -1956,6 +1968,7 @@ pub fn run() {
             selftest_mode,
             ping_async,
             ping_sync,
+            selftest_step,
             selftest_report,
         ])
         .build(tauri::generate_context!())

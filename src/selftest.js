@@ -16,6 +16,7 @@
   if (!window.__qnReady) ok = false;
   const step = async (name, fn) => {
     const t = Date.now();
+    invoke('selftest_step', { log: log.join('\n') + '\n… 正在：' + name }).catch(() => {});
     try {
       const r = await withTimeout(fn(), 10000, name);
       log.push(`✓ ${name} ${Date.now() - t}ms ${r ?? ''}`);
@@ -445,7 +446,8 @@
   });
   await step('设置页：备份和开机启动', async () => {
     document.querySelector('#side .nav[data-view="settings"]').click();
-    await sleep(1000);
+    const shown = () => document.querySelector('#s-backup .bk-row') && document.querySelector('#s-auto-state') && document.querySelector('#s-auto-state').textContent;
+    for (let i = 0; i < 25 && !shown(); i++) await sleep(200);
     if (!document.querySelector('#s-backup .bk-row')) throw new Error('备份列表没显示');
     if (!document.querySelector('#s-auto-state').textContent) throw new Error('开机启动状态没显示');
     document.querySelector('#side .nav[data-view="today"]').click();
