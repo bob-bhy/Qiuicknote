@@ -318,6 +318,7 @@ function row(it, timeOnly = false) {
     meta += `<button class="when ${od ? 'red' : review ? 'warn' : ''}" data-act="edit" title="修改时间">${icon('clock')}${esc(when)}${od ? ' · ' + overdueText(it) : ''}</button>`;
     if (review) meta += '<span class="warn-note">请确认时间</span>';
   }
+  if (it.repeat && !it.done) meta += `<span class="rep" title="完成后自动排下一次">${icon('repeat')}${esc(repeatLabel(it.repeat))}</span>`;
   if (it.category) meta += `<span class="cat"><i class="dot" style="--c:${catColor(catIndex(it.category))}"></i>${esc(it.category)}</span>`;
   if (it.ai_status === 'pending') meta += `<span class="ai">${icon('sparkle')}AI 整理中</span>`;
   else if (it.ai_status === 'failed') meta += '<span class="ai err">AI 整理失败，稍后自动重试</span>';
@@ -364,6 +365,20 @@ function quickTimes() {
   return list;
 }
 
+// 「重复」下拉框：每周、每月、每年按这一次的日期说清楚是哪天
+function repeatOptions(due, cur) {
+  const d = due ? parseDt(due.replace('T', ' ').slice(0, 16)) : null;
+  const last = d && new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() === d.getDate();
+  const curKind = !cur ? '' : cur === 'monthly:last' ? 'monthly-last' : cur.split(':')[0];
+  const opts = [['', '不重复'], ['daily', '每天'], ['weekdays', '每个工作日（周一到周五）']];
+  if (d) {
+    opts.push(['weekly', `每周${WD_CN[d.getDay() || 7]}`], ['monthly', `每月 ${d.getDate()} 号`]);
+    if (last || curKind === 'monthly-last') opts.push(['monthly-last', '每月最后一天']);
+    opts.push(['yearly', `每年 ${d.getMonth() + 1} 月 ${d.getDate()} 日`]);
+  }
+  return opts.map(([v, l]) => `<option value="${v}" ${v === curKind ? 'selected' : ''}>${l}</option>`).join('');
+}
+
 function editForm(it) {
   const cats = ['', ...state.settings.categories];
   const kind = it.kind === 'none' ? 'remind' : it.kind;
@@ -376,6 +391,8 @@ function editForm(it) {
       <option value="remind" ${kind === 'remind' ? 'selected' : ''}>到点提醒</option>
       <option value="deadline" ${kind === 'deadline' ? 'selected' : ''}>截止时间（提前一天提醒）</option>
     </select>
+    <label>重复</label>
+    <div><select name="repeat">${repeatOptions(it.due_at, it.repeat)}</select><div class="help small">完成一次后，自动排好下一次</div></div>
     <label>分类</label>
     <select name="category">${cats.map((c) => `<option value="${esc(c)}" ${c === it.category ? 'selected' : ''}>${c ? esc(c) : '未分类'}</option>`).join('')}</select>
     <div class="btns"><button class="btn sm primary" data-act="save">保存</button><button class="btn sm ghost" data-act="cancel">取消</button></div>
@@ -546,6 +563,7 @@ document.querySelector('.page').addEventListener('click', async (e) => {
     else if (act === 'cancel') { state.editing = null; await renderList(); }
     else if (act === 'qt') {
       itemEl.querySelector('[name=due]').value = btn.dataset.v;
+      refreshRepeat(itemEl);
     } else if (act === 'del') {
       if (state.confirmDel === id) { state.confirmDel = null; await invoke('delete_item', { id }); toast('已删除'); }
       else {
@@ -558,17 +576,32 @@ document.querySelector('.page').addEventListener('click', async (e) => {
       const due = f.querySelector('[name=due]').value;
       const kind = due ? f.querySelector('[name=kind]').value : 'none';
       const title = itemEl.querySelector('.title').textContent;
-      await invoke('update_item', { id, title, category: f.querySelector('[name=category]').value, kind, dueAt: due || null });
+      const repeat = repeatRule(f.querySelector('[name=repeat]').value, due);
+      await invoke('update_item', { id, title, category: f.querySelector('[name=category]').value, kind, dueAt: due || null, repeat });
       state.editing = null;
       state.flashId = id;
       const it = { kind, due_at: due ? due.replace('T', ' ') + ':00' : null };
-      toast(due ? `已改到 ${fmtWhen(it)}` : '已放进「稍后处理」');
+      toast(due ? `已改到 ${fmtWhen(it)}${repeat ? ' · ' + repeatLabel(repeat) + '重复' : ''}` : '已放进「稍后处理」');
       await refresh();
       setTimeout(() => { state.flashId = null; }, 2000);
     }
   } catch (err) {
     toast(String(err), true);
   }
+});
+
+// 改了时间：「重复」里的「每周几」「每月几号」跟着变
+function refreshRepeat(itemEl) {
+  const sel = itemEl.querySelector('[name=repeat]');
+  const due = itemEl.querySelector('[name=due]');
+  if (!sel || !due) return;
+  const v = sel.value;
+  sel.innerHTML = repeatOptions(due.value, repeatRule(v, due.value) || null);
+  if (![...sel.options].some((o) => o.value === v)) sel.value = '';
+  else sel.value = v;
+}
+listEl.addEventListener('input', (e) => {
+  if (e.target.name === 'due') refreshRepeat(e.target.closest('.item'));
 });
 
 // 打勾：先播放完成的动画，再真正完成；提示里可以撤销
@@ -579,15 +612,19 @@ async function completeItem(itemEl, id) {
   await new Promise((r) => setTimeout(r, 420));
   // 完成后后台会通知刷新列表；彩纸标记要在那之前设好
   state.justCleared = last;
+  let next = null;
   try {
-    await invoke('complete_item', { id });
+    next = await invoke('complete_item', { id });
   } catch (err) {
     state.justCleared = false;
     itemEl.classList.remove('completing');
     return toast(String(err), true);
   }
   const c = await invoke('counts');
-  toast(last ? '今天的事都做完了' : `完成了 · 今天第 ${c.done_today} 件`, false, {
+  // 重复的：已经排好下一次
+  if (next) state.justCleared = false;
+  const msg = next ? `完成了 · 下一次 ${fmtWhen(next)}` : last ? '今天的事都做完了' : `完成了 · 今天第 ${c.done_today} 件`;
+  toast(msg, false, {
     action: {
       label: '撤销',
       fn: async () => {
@@ -898,7 +935,18 @@ function renderSettings() {
       <div class="row"><label>记录快捷键</label><input id="s-hotkey" value="${esc(draft.hotkey)}" /></div>
       <p class="help" style="margin:-4px 0 10px 106px">例如 CommandOrControl+Shift+Space、Alt+Space。CommandOrControl 在 Mac 上是 ⌘，在 Windows 上是 Ctrl。</p>
       <div class="row"><label>主窗口里</label><div class="keys"><span><span class="kbd">/</span> 或 <span class="kbd">${IS_MAC ? '⌘' : 'Ctrl'} N</span> 记一条</span><span><span class="kbd">${IS_MAC ? '⌘' : 'Ctrl'} F</span> 搜索</span><span><span class="kbd">Esc</span> 取消</span></div></div>
-      <div class="row"><label>开机启动</label><label class="switch-row"><input id="s-auto" type="checkbox" ${draft.autostart ? 'checked' : ''} />开机后自动在后台运行</label></div>
+      <div class="row"><label>开机启动</label><div><label class="switch-row"><input id="s-auto" type="checkbox" ${draft.autostart ? 'checked' : ''} />开机后自动在后台运行，提醒不会漏</label><div id="s-auto-state" class="help"></div></div></div>
+      <div class="row top"><label>关掉窗口</label><div class="help" style="margin:0">关掉主窗口不会退出，随手记留在${IS_MAC ? '屏幕顶上的菜单栏' : '任务栏右下角的托盘'}里继续提醒。要彻底退出，在图标上${IS_MAC ? '点一下' : '右键'} →「退出」。${IS_MAC ? '' : '<br>看不到图标的话，点任务栏右下角的 ^，把随手记的图标拖到任务栏上，以后一眼就能看到有几件过期。'}</div></div>
+    </section>
+    <section>
+      <h3>${icon('database')}数据备份</h3>
+      <p class="desc">每天自动备份一份，保留最近 30 天。误删了、改乱了、换了电脑，都能从备份恢复。</p>
+      <div id="s-backup"><div class="muted small">正在读取备份…</div></div>
+    </section>
+    <section>
+      <h3>${icon('download')}导出</h3>
+      <p class="desc">所有待办（包括已完成的）和每周的计划导出成表格，可以用 Excel 打开、筛选、打印。</p>
+      <div class="inline"><button class="btn sm" data-bk="export-xlsx">${icon('download')}导出 Excel</button><button class="btn sm" data-bk="export-csv">导出 CSV</button></div>
     </section>
     <section>
       <h3>${icon('refresh')}版本与更新</h3>
@@ -909,6 +957,105 @@ function renderSettings() {
     <div class="save-bar"><button class="btn primary" id="s-save">保存设置</button><span id="s-save-msg" class="msg"></span></div>
   </div>`;
   fillVersion();
+  fillBackup();
+  fillAutostart();
+}
+
+// ---------- 备份、恢复、导出 ----------
+async function fillAutostart() {
+  const el = $('s-auto-state');
+  if (!el) return;
+  const a = await invoke('autostart_state');
+  if (a.on && a.enabled) el.innerHTML = `<span class="ok-text">${icon('check')}已开启：开机后自动在后台运行</span>`;
+  else if (a.on) el.innerHTML = `<span class="warn-text">系统里还没登记上。</span><a data-bk="auto-fix">点这里重新开启</a>`;
+  else el.innerHTML = '<span class="warn-text">关掉了：电脑重启后要自己打开随手记，否则不会提醒。</span>';
+}
+
+function bkWhen(at) {
+  if (!at) return '';
+  const d = parseDt(at);
+  const l = dayLabel(d);
+  const day = l === '今天' ? '今天' : l.startsWith('昨天') ? '昨天' : `${d.getMonth() + 1}月${d.getDate()}日`;
+  return `${day} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+const BK_KIND = { auto: '每天自动', manual: '手动', before: '恢复前', file: '文件' };
+
+function bkConfirm(b) {
+  return `<div class="bk-confirm">${icon('bell')}<div class="grow"><b>用「${esc(bkWhen(b.at) || b.name)}」的备份替换现在的数据？</b>
+    <div class="small">里面有 ${b.items} 条待办（${b.open} 条没完成）。现在的数据会先自动备份一份，恢复错了还能恢复回来。</div></div>
+    <button class="btn sm primary" data-bk="restore-yes">确认恢复</button><button class="btn sm ghost" data-bk="restore-no">取消</button></div>`;
+}
+
+async function fillBackup() {
+  const el = $('s-backup');
+  if (!el) return;
+  const b = (state.backup = await invoke('backup_state'));
+  const list = b.list;
+  const lastAuto = list[0];
+  let h = '';
+  if (b.error) h += `<div class="banner">${icon('bell')}<div class="grow">自动备份没成功：${esc(b.error)}。可以换个文件夹试试。</div></div>`;
+  h += `<div class="bk-sum">${lastAuto ? `${icon('checkCircle', 'okc')}上次备份 <b>${esc(bkWhen(lastAuto.at))}</b> · 一共 ${list.length} 份` : '还没有备份'}</div>`;
+  h += `<div class="row top"><label>备份位置</label><div class="grow"><div class="path" title="${esc(b.dir)}">${esc(b.dir)}</div>
+    <div class="inline" style="margin-top:8px"><button class="btn sm" data-bk="open-dir">${icon('folder')}打开文件夹</button><button class="btn sm" data-bk="choose-dir">换个文件夹…</button>${b.default_dir ? '' : '<button class="btn sm ghost" data-bk="reset-dir">改回默认</button>'}</div>
+    <div class="help">可以选网盘同步的文件夹（比如 OneDrive、iCloud 云盘、百度网盘），电脑坏了备份也还在。</div></div></div>`;
+  h += `<div class="inline" style="margin:4px 0 12px"><button class="btn sm primary" data-bk="now">现在备份一份</button><button class="btn sm" data-bk="pick">从文件恢复…</button></div>`;
+  if (state.bkPick) h += bkConfirm(state.bkPick);
+  if (list.length) {
+    const shown = state.bkAll ? list : list.slice(0, 5);
+    h += '<div class="bk-list">' + shown.map((x, i) => {
+      const confirm = state.bkRestore === x.path;
+      return `<div class="bk-row ${confirm ? 'on' : ''}" data-path="${esc(x.path)}"><span class="bk-at">${esc(bkWhen(x.at))}</span><span class="bk-kind ${x.kind}">${BK_KIND[x.kind] || ''}</span>
+        <span class="grow muted">${x.items} 条待办 · ${x.open} 条没完成</span>
+        ${confirm ? '' : `<button class="mini" data-bk="restore" title="用这份替换现在的数据">恢复</button>`}</div>${confirm ? bkConfirm(x) : ''}`;
+    }).join('') + '</div>';
+    if (list.length > 5) h += `<button class="link" data-bk="all">${state.bkAll ? '收起' : `显示全部 ${list.length} 份`}</button>`;
+  }
+  el.innerHTML = h;
+}
+
+async function backupAction(act, btn) {
+  if (act === 'now') {
+    const b = await invoke('backup_now');
+    toast(`已备份 · ${b.items} 条待办`);
+    return fillBackup();
+  }
+  if (act === 'open-dir') return invoke('backup_open_dir');
+  if (act === 'choose-dir' || act === 'reset-dir') {
+    if (await invoke('backup_choose_dir', { reset: act === 'reset-dir' })) {
+      state.settings = await invoke('get_settings');
+      toast(act === 'reset-dir' ? '备份改回放在默认文件夹' : '以后备份放在这个文件夹');
+    }
+    return fillBackup();
+  }
+  if (act === 'all') { state.bkAll = !state.bkAll; return fillBackup(); }
+  if (act === 'pick') {
+    const info = await invoke('backup_pick_file');
+    if (info) { state.bkPick = info; state.bkRestore = null; }
+    return fillBackup();
+  }
+  if (act === 'restore') { state.bkRestore = btn.closest('.bk-row').dataset.path; state.bkPick = null; return fillBackup(); }
+  if (act === 'restore-no') { state.bkRestore = null; state.bkPick = null; return fillBackup(); }
+  if (act === 'restore-yes') {
+    const path = state.bkPick ? state.bkPick.path : state.bkRestore;
+    state.bkRestore = null;
+    state.bkPick = null;
+    const msg = await invoke('backup_restore', { path });
+    state.settings = await invoke('get_settings');
+    draft = null;
+    renderSettings();
+    await renderSide();
+    toast(msg);
+    return;
+  }
+  if (act === 'export-xlsx' || act === 'export-csv') {
+    const r = await invoke('export_data', { format: act === 'export-csv' ? 'csv' : 'xlsx' });
+    if (r) toast(`已导出 ${r.count} 条待办`, false, { action: { label: '打开所在文件夹', fn: () => invoke('reveal_path', { path: r.path }) } });
+    return;
+  }
+  if (act === 'auto-fix') {
+    await invoke('autostart_set', { on: true });
+    return fillAutostart();
+  }
 }
 
 async function fillVersion() {
@@ -962,6 +1109,11 @@ async function catChanged(p) {
 
 listEl.addEventListener('click', async (e) => {
   if (state.view !== 'settings') return;
+  const bk = e.target.closest('[data-bk]');
+  if (bk) {
+    try { await backupAction(bk.dataset.bk, bk); } catch (err) { toast(String(err), true); }
+    return;
+  }
   const t = e.target.closest('button, [data-p]') || e.target;
   if (t.dataset.p) { readDraft(); draftProvider = t.dataset.p; return renderSettings(); }
   if (t.dataset.model) { readDraft(); draft.providers[draftProvider].model = t.dataset.model; return renderSettings(); }
@@ -1248,6 +1400,17 @@ async function init() {
   await listen('update-available', (e) => { state.update = e.payload; refresh(); });
   // 提醒弹窗上点了「打开周计划」
   await listen('open-view', (e) => go(e.payload));
+  // 托盘菜单里改了开机启动、恢复了备份：设置跟着变
+  await listen('settings-changed', async () => {
+    state.settings = await invoke('get_settings');
+    if (state.view === 'settings' && draft) {
+      draft.autostart = state.settings.autostart;
+      draft.backup_dir = state.settings.backup_dir;
+      const a = $('s-auto');
+      if (a) a.checked = state.settings.autostart;
+      fillAutostart();
+    }
+  });
   await refresh();
   setInterval(refresh, 60000);
   window.__qnReady = true;

@@ -37,6 +37,10 @@ pub struct Settings {
     pub brief_on: bool,
     /// 客户超过几天没动静就提醒跟进
     pub stale_days: i64,
+    /// 备份放在哪个文件夹；空的是数据目录下的 backups
+    pub backup_dir: String,
+    /// 第一次关掉主窗口时提示过「还在后台运行」了
+    pub close_hint_done: bool,
 }
 
 /// 默认的周计划栏目，照 Excel「本周工作台」
@@ -79,6 +83,8 @@ impl Default for Settings {
             plan_friday: true,
             brief_on: true,
             stale_days: 7,
+            backup_dir: String::new(),
+            close_hint_done: false,
         }
     }
 }

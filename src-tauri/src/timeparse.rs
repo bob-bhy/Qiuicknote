@@ -68,6 +68,8 @@ pub struct Parsed {
     pub time: Option<NaiveTime>,
     pub deadline: bool,
     pub idea: bool,
+    /// 重复规则（见 repeat.rs），比如「每月 5 号对账」是 monthly:5
+    pub repeat: Option<String>,
 }
 
 /// 排期结果。
@@ -376,6 +378,13 @@ pub fn parse(text: &str, now: NaiveDateTime) -> Parsed {
             rest.starts_with('前') || rest.starts_with("之前") || rest.starts_with("以前")
         });
     p.idea = RE_IDEA.is_match(text);
+    // 重复的：第一次排在今天或以后第一个符合规则的日子
+    if let Some(rule) = crate::repeat::detect(text) {
+        let time = p.time.unwrap_or(if p.deadline { hm(18, 0) } else { hm(9, 0) });
+        p.date = Some(crate::repeat::first_date(rule, time, now));
+        p.repeat = Some(rule.as_string());
+        p.idea = false;
+    }
     p
 }
 
@@ -619,6 +628,17 @@ mod tests {
             repeat_after_fire(Kind::Deadline, Some(dt("2026-12-04 18:00")), dt("2026-12-04 09:00")),
             dt("2026-12-04 11:00")
         );
+    }
+
+    #[test]
+    fn repeating_items() {
+        let p = parse("每月 5 号对账", now());
+        assert_eq!(p.repeat.as_deref(), Some("monthly:5"));
+        assert_eq!(plan(&p, now()).due_at, Some(dt("2026-12-05 09:00")));
+        // 今天 17 点还没到：今天就是第一次
+        assert_eq!(plan_of("每天下午5点写日报").due_at, Some(dt("2026-11-29 17:00")));
+        assert_eq!(plan_of("每周三下午开周会").due_at, Some(dt("2026-12-02 14:00")));
+        assert_eq!(parse("下周三报价", now()).repeat, None);
     }
 
     #[test]

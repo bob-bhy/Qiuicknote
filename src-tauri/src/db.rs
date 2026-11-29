@@ -24,6 +24,8 @@ pub struct Item {
     pub alerting: bool,
     pub pinned: bool,
     pub created_at: String,
+    /// 重复规则（见 repeat.rs），空字符串是不重复
+    pub repeat: String,
 }
 
 const SCHEMA: &str = "
@@ -97,6 +99,16 @@ pub(crate) fn init(conn: &Connection) -> rusqlite::Result<()> {
         }
         conn.execute_batch("PRAGMA user_version = 4;")?;
     }
+    if version < 5 {
+        // 0.8.0：重复待办。spawned_id 是完成后排出来的下一次（撤销完成时删掉它）
+        if conn.prepare("SELECT repeat_rule FROM items LIMIT 0").is_err() {
+            conn.execute_batch(
+                "ALTER TABLE items ADD COLUMN repeat_rule TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE items ADD COLUMN spawned_id INTEGER;",
+            )?;
+        }
+        conn.execute_batch("PRAGMA user_version = 5;")?;
+    }
     Ok(())
 }
 
@@ -122,6 +134,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Item> {
         alerting: r.get::<_, i64>("alerting")? != 0,
         pinned: r.get::<_, i64>("pinned")? != 0,
         created_at: r.get("created_at")?,
+        repeat: r.get("repeat_rule")?,
     })
 }
 
@@ -490,19 +503,55 @@ pub fn clear_category(conn: &Connection, name: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub fn complete(conn: &Connection, id: i64, now: NaiveDateTime) -> rusqlite::Result<()> {
+/// 完成。重复的待办同时按规则排出下一次（新的一条），返回新的那条的 id。
+pub fn complete(conn: &Connection, id: i64, now: NaiveDateTime) -> rusqlite::Result<Option<i64>> {
+    let Some(it) = get(conn, id)? else { return Ok(None) };
+    if it.done {
+        return Ok(None);
+    }
     conn.execute(
         "UPDATE items SET done = 1, done_at = ?2, alerting = 0, next_remind_at = NULL, needs_review = 0 WHERE id = ?1",
         params![id, fmt_dt(now)],
     )?;
+    let rule = crate::repeat::Rule::parse(&it.repeat);
+    let due = it.due_at.as_deref().and_then(crate::timeparse::parse_dt);
+    let (Some(rule), Some(due)) = (rule, due) else { return Ok(None) };
+    if it.kind == Kind::None {
+        return Ok(None);
+    }
+    let next = rule.next_time(due, now);
+    let plan = crate::timeparse::plan_for(it.kind, Some(next), now);
+    conn.execute(
+        "INSERT INTO items (raw, title, note, category, kind, due_at, next_remind_at, ai_status, title_edited, repeat_rule, created_at)
+         SELECT raw, title, note, category, kind, ?2, ?3, CASE WHEN ai_status = 'user' THEN 'user' ELSE 'done' END, title_edited, repeat_rule, ?4
+         FROM items WHERE id = ?1",
+        params![id, opt(plan.due_at), opt(plan.next_remind_at), fmt_dt(now)],
+    )?;
+    let new_id = conn.last_insert_rowid();
+    conn.execute("UPDATE items SET spawned_id = ?2 WHERE id = ?1", params![id, new_id])?;
+    Ok(Some(new_id))
+}
+
+/// 恢复成没完成。重复待办完成时排出来的下一次还没做的话一起删掉，免得出现两条。
+pub fn reopen(conn: &Connection, id: i64, next: Option<NaiveDateTime>) -> rusqlite::Result<()> {
+    let spawned: Option<i64> = conn
+        .query_row("SELECT spawned_id FROM items WHERE id = ?1", [id], |r| r.get(0))
+        .optional()?
+        .flatten();
+    if let Some(s) = spawned {
+        conn.execute("DELETE FROM items WHERE id = ?1 AND done = 0", [s])?;
+    }
+    conn.execute(
+        "UPDATE items SET done = 0, done_at = NULL, next_remind_at = ?2, last_fired_at = NULL, spawned_id = NULL WHERE id = ?1",
+        params![id, opt(next)],
+    )?;
     Ok(())
 }
 
-pub fn reopen(conn: &Connection, id: i64, next: Option<NaiveDateTime>) -> rusqlite::Result<()> {
-    conn.execute(
-        "UPDATE items SET done = 0, done_at = NULL, next_remind_at = ?2, last_fired_at = NULL WHERE id = ?1",
-        params![id, opt(next)],
-    )?;
+/// 设置或取消重复（rule 空字符串是不重复；不认识的规则也当不重复）
+pub fn set_repeat(conn: &Connection, id: i64, rule: &str) -> rusqlite::Result<()> {
+    let r = crate::repeat::Rule::parse(rule).map(|r| r.as_string()).unwrap_or_default();
+    conn.execute("UPDATE items SET repeat_rule = ?2 WHERE id = ?1", params![id, r])?;
     Ok(())
 }
 
@@ -529,6 +578,27 @@ pub fn snooze(conn: &Connection, id: i64, next: NaiveDateTime) -> rusqlite::Resu
     conn.execute(
         "UPDATE items SET alerting = 0, next_remind_at = ?2 WHERE id = ?1",
         params![id, fmt_dt(next)],
+    )?;
+    Ok(())
+}
+
+/// 稍后再提醒到 when。when 在今天以后的：到点提醒的待办日期也改过去（今天的列表里就不显示了），
+/// 截止的只是那时再提醒（截止时间比 when 还早的，截止时间也往后挪）。
+pub fn snooze_until(conn: &Connection, id: i64, when: NaiveDateTime, now: NaiveDateTime) -> rusqlite::Result<()> {
+    let Some(it) = get(conn, id)? else { return Ok(()) };
+    if when.date() <= now.date() || it.kind == Kind::None {
+        return snooze(conn, id, when);
+    }
+    let due = it.due_at.as_deref().and_then(crate::timeparse::parse_dt);
+    let new_due = match (it.kind, due) {
+        (Kind::Remind, _) => Some(when),
+        (Kind::Deadline, Some(d)) if d < when => Some(when),
+        (_, d) => d,
+    };
+    let pushed = matches!((due, new_due), (Some(o), Some(n)) if o.date() <= now.date() && n.date() > o.date());
+    conn.execute(
+        "UPDATE items SET alerting = 0, due_at = ?2, next_remind_at = ?3, needs_review = 0, postponed = postponed + ?4 WHERE id = ?1",
+        params![id, opt(new_due), fmt_dt(when), pushed as i64],
     )?;
     Ok(())
 }
@@ -793,6 +863,55 @@ mod tests {
         assert!(s.recorded_today);
         assert_eq!((s.streak, s.best_streak, s.week_done, s.total_created), (5, 5, 1, 8));
         assert_eq!(counts(&c, now).unwrap().done_today, 1);
+    }
+
+    #[test]
+    fn repeating_item_makes_next_one() {
+        let c = mem();
+        let t0 = parse_dt("2026-11-29 15:49").unwrap();
+        let p = parse("每月 5 号对账", t0);
+        let pl = plan(&p, t0);
+        let id = insert(&c, "每月 5 号对账", "对账", &pl, t0).unwrap();
+        set_repeat(&c, id, p.repeat.as_deref().unwrap()).unwrap();
+        assert_eq!(get(&c, id).unwrap().unwrap().repeat, "monthly:5");
+        let t1 = parse_dt("2026-12-05 10:00").unwrap();
+        let next = complete(&c, id, t1).unwrap().unwrap();
+        let n = get(&c, next).unwrap().unwrap();
+        assert_eq!(n.title, "对账");
+        assert_eq!(n.due_at.as_deref(), Some("2027-01-05 09:00:00"));
+        assert_eq!(n.repeat, "monthly:5");
+        assert!(!n.done);
+        assert!(get(&c, id).unwrap().unwrap().done);
+        // 撤销完成：下一次那条删掉，不会有两条
+        reopen(&c, id, None).unwrap();
+        assert!(get(&c, next).unwrap().is_none());
+        assert_eq!(list(&c, "all", None, None, t1).unwrap().len(), 1);
+        // 取消重复后完成，不再排下一次
+        set_repeat(&c, id, "").unwrap();
+        assert_eq!(complete(&c, id, t1).unwrap(), None);
+    }
+
+    #[test]
+    fn snooze_until_later_day_moves_reminders() {
+        let c = mem();
+        let t0 = parse_dt("2026-11-29 15:49").unwrap();
+        let p = plan(&parse("今天下午五点发货", t0), t0);
+        let id = insert(&c, "今天下午五点发货", "发货", &p, t0).unwrap();
+        // 今天晚些时候：只是那时再提醒，日期不动
+        snooze_until(&c, id, parse_dt("2026-11-29 18:00").unwrap(), t0).unwrap();
+        let it = get(&c, id).unwrap().unwrap();
+        assert_eq!((it.due_at.as_deref(), it.next_remind_at.as_deref()), (Some("2026-11-29 17:00:00"), Some("2026-11-29 18:00:00")));
+        // 下周一：日期也改过去，从今天的列表里拿掉
+        snooze_until(&c, id, parse_dt("2026-11-30 09:00").unwrap(), t0).unwrap();
+        let it = get(&c, id).unwrap().unwrap();
+        assert_eq!(it.due_at.as_deref(), Some("2026-11-30 09:00:00"));
+        assert!(list(&c, "today", None, None, t0).unwrap().is_empty());
+        // 截止在后面的：截止时间不动，只是那时再提醒
+        let p = plan(&parse("周五前报价", t0), t0);
+        let id = insert(&c, "周五前报价", "报价", &p, t0).unwrap();
+        snooze_until(&c, id, parse_dt("2026-12-01 14:00").unwrap(), t0).unwrap();
+        let it = get(&c, id).unwrap().unwrap();
+        assert_eq!((it.due_at.as_deref(), it.next_remind_at.as_deref()), (Some("2026-12-04 18:00:00"), Some("2026-12-01 14:00:00")));
     }
 
     #[test]

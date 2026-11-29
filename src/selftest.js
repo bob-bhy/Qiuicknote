@@ -404,6 +404,54 @@
     pv.classList.remove('err');
     return 'ok';
   });
+  // ---------- 0.8.0：重复待办、稍后提醒、备份 ----------
+  await step('重复待办：完成后排好下一次，撤销就删掉', async () => {
+    const pv = await invoke('preview_item', { raw: '每月 5 号对账', onDate: null });
+    if (pv.repeat !== '每月 5 号') throw new Error('预览没认出重复：' + JSON.stringify(pv));
+    const it = await invoke('add_item', { raw: '每月 5 号对账', onDate: null });
+    if (it.repeat !== 'monthly:5' || !it.due_at.slice(8, 10).startsWith('05')) throw new Error('没认出每月 5 号：' + JSON.stringify(it));
+    const next = await invoke('complete_item', { id: it.id });
+    if (!next || next.repeat !== 'monthly:5' || next.due_at <= it.due_at) throw new Error('没排下一次：' + JSON.stringify(next));
+    await invoke('reopen_item', { id: it.id });
+    if ((await items('all')).some((i) => i.id === next.id)) throw new Error('撤销后下一次还在');
+    await invoke('update_item', { id: it.id, title: it.title, category: '', kind: 'remind', dueAt: it.due_at, repeat: '' });
+    return `${it.due_at} → ${next.due_at}`;
+  });
+  await step('提醒稍后再说', async () => {
+    const it = await invoke('add_item', { raw: '10分钟后给 IL-SLA 回电话', onDate: null });
+    await invoke('snooze_item', { id: it.id, mode: 'min:30' });
+    const d = new Date(Date.now() + 2 * 86400e3);
+    await invoke('snooze_item', { id: it.id, mode: `at:${ymd(d)} 14:00` });
+    const got = (await items('all')).find((i) => i.id === it.id);
+    if (got.next_remind_at !== `${ymd(d)} 14:00:00`) throw new Error('没改到后天 14:00：' + JSON.stringify(got));
+    let err = '';
+    try { await invoke('snooze_item', { id: it.id, mode: 'at:2000-01-01 09:00' }); } catch (e) { err = String(e); }
+    if (!err) throw new Error('过去的时间应该不行');
+    return 'ok';
+  });
+  await step('备份：每天自动一份、手动备份、恢复', async () => {
+    let b = await invoke('backup_state');
+    for (let i = 0; i < 20 && !b.list.length; i++) { await sleep(500); b = await invoke('backup_state'); }
+    if (!b.list.some((x) => x.kind === 'auto')) throw new Error('没有自动备份：' + JSON.stringify(b));
+    const before = (await items('all')).length;
+    const m = await invoke('backup_now');
+    await invoke('add_item', { raw: '恢复以后这条应该没有', onDate: null });
+    const msg = await invoke('backup_restore', { path: m.path });
+    const after = await items('all');
+    if (after.length !== before || after.some((i) => i.raw === '恢复以后这条应该没有')) throw new Error('恢复得不对：' + msg);
+    b = await invoke('backup_state');
+    if (!b.list.some((x) => x.kind === 'before')) throw new Error('恢复前没有自动备份');
+    return `${b.list.length} 份 · ${msg}`;
+  });
+  await step('设置页：备份和开机启动', async () => {
+    document.querySelector('#side .nav[data-view="settings"]').click();
+    await sleep(1000);
+    if (!document.querySelector('#s-backup .bk-row')) throw new Error('备份列表没显示');
+    if (!document.querySelector('#s-auto-state').textContent) throw new Error('开机启动状态没显示');
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await sleep(600);
+    return document.querySelector('#s-backup') ? '' : 'ok';
+  });
   await step('list rendered', async () => {
     const n = document.querySelectorAll('#list .item').length;
     if (!n) throw new Error('列表没显示');
