@@ -23,7 +23,19 @@
   await step('ping_sync', () => invoke('ping_sync'));
   await step('get_settings', async () => (await invoke('get_settings')).hotkey);
   await step('counts', async () => JSON.stringify(await invoke('counts')));
-  await step('add_item', async () => (await invoke('add_item', { raw: '提醒我 L-SLA-261126-FT 得发货了' })).due_at);
+  let added = null;
+  await step('add_item', async () => (added = await invoke('add_item', { raw: '提醒我 L-SLA-261126-FT 得发货了' })).due_at);
+  await step('toggle_pin', async () => {
+    if (!(await invoke('toggle_pin', { id: added.id }))) throw new Error('没能置顶');
+    return 'pinned';
+  });
+  await step('list_range', async () => {
+    const d = new Date();
+    const ymd = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+    const l = await invoke('list_range', { start: ymd(d), end: ymd(new Date(d.getTime() + 2 * 86400000)) });
+    if (!l.some((i) => i.id === added.id)) throw new Error('日历里没有刚记的');
+    return l.length;
+  });
   await step('list_items', async () => {
     const l = await invoke('list_items', { view: 'today', category: null, query: null });
     if (!l.some((i) => i.raw.includes('L-SLA-261126-FT'))) throw new Error('列表里没有刚记的');
@@ -40,6 +52,13 @@
     if (!n) throw new Error('列表没显示');
     return n;
   });
+  // 检查更新要连 GitHub，网络不稳时不算失败，只记录结果
+  try {
+    const u = await withTimeout(invoke('check_update'), 40000, 'check_update');
+    log.push('· check_update ' + (u ? u.version : '已是最新'));
+  } catch (e) {
+    log.push('· check_update 失败（不影响）：' + e);
+  }
   const errs = window.__qnErrors || [];
   log.push('页面错误：' + (errs.length ? errs.join(' | ') : '无'));
   if (errs.length) ok = false;

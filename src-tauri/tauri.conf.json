@@ -23,16 +23,5 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
-  },
-  "plugins": {
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNDMjM0RkRGNDhDRkEwOEYKUldTUG9NOUkzMDhqUExWSlE3b3ZvdW1EaWxyT1Vxdng4VmE5RzZmWWpDYUtmbzkrbjlzaDlWY3UK",
-      "endpoints": [
-        "https://github.com/bob-bhy/Qiuicknote/releases/latest/download/latest.json"
-      ],
-      "windows": {
-        "installMode": "passive"
-      }
-    }
   }
 }

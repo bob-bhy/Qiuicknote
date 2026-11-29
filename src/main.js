@@ -132,6 +132,7 @@ function groupByDay(items) {
 }
 
 function updateBanner() {
+  if (state.updateMsg) return `<div class="banner info">${esc(state.updateMsg)}</div>`;
   if (!state.update) return '';
   if (state.updating) return '<div class="banner info">正在下载新版本，装好后会自动重启…</div>';
   return `<div class="banner info">有新版本 ${esc(state.update.version)} 可以更新。<a data-act="install-update">现在更新</a>${state.update.notes ? `<div class="muted" style="margin-top:4px;white-space:pre-wrap">${esc(state.update.notes)}</div>` : ''}</div>`;
@@ -439,7 +440,12 @@ async function installUpdate() {
   state.updating = true;
   await renderList();
   try {
-    await invoke('install_update');
+    const msg = await invoke('install_update');
+    if (msg) {
+      state.updating = false;
+      state.updateMsg = msg;
+      await renderList();
+    }
   } catch (err) {
     state.updating = false;
     await renderList();

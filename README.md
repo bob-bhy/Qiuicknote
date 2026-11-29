@@ -40,7 +40,11 @@ Windows 和 Mac 通用的随手记软件：按一下快捷键记一句话，AI �
 
 ## 安装
 
-安装包由 GitHub Actions 自动打包：打开仓库的 **Actions** 页面 → 最新一次「测试并打包安装包」→ 页面底部 Artifacts 下载 `quicknote-mac`（.dmg）或 `quicknote-windows`（.msi / .exe）。
+到 [Releases 发布页](https://github.com/bob-bhy/Qiuicknote/releases/latest) 下载：Windows 用 `QuickNote_版本号_x64-setup.exe`，Mac 用 `QuickNote_版本号_universal.dmg`。
+
+装好之后不用再来下载：软件启动后和每隔 6 小时会检查一次新版本，主窗口顶部出现「有新版本」时点「现在更新」，会自动下载、安装并重新打开（数据和设置都保留）。也可以在「设置 → 版本与更新」里手动检查。新版本只从本仓库的发布页下载，并核对文件大小和 SHA-256。
+
+**发布新版本**：把 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 里的版本号改大，推一个 `v版本号` 标签（例如 `v0.2.1`），GitHub Actions 会自动打包并发布。
 
 安装包没有做苹果和微软的签名，第一次打开会有提示：
 
@@ -63,4 +67,5 @@ cd src-tauri && cargo test # 运行测试（时间识别、提醒规则、数据
 - `src-tauri/src/ai.rs`：AI 整理（OpenAI 兼容接口）
 - `src-tauri/src/db.rs`：本地存储
 - `src-tauri/src/lib.rs`：窗口、托盘、快捷键、定时提醒
+- `src-tauri/src/update.rs`：自动更新
 - `src/`：三个窗口的界面（`capture` 快捷键输入框、`main` 主窗口、`reminder` 提醒弹窗）

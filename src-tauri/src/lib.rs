@@ -3,6 +3,7 @@ mod clip;
 mod db;
 mod settings;
 mod timeparse;
+mod update;
 
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, Timelike};
 use rusqlite::Connection;
@@ -15,7 +16,6 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-use tauri_plugin_updater::UpdaterExt;
 use timeparse::{parse_dt, Kind};
 
 pub struct AppState {
@@ -24,6 +24,7 @@ pub struct AppState {
     settings_path: PathBuf,
     clip: Arc<Mutex<clip::ClipState>>,
     update: Mutex<Option<UpdateInfo>>,
+    update_found: Mutex<Option<update::Found>>,
     hotkey_error: Mutex<Option<String>>,
 }
 
@@ -452,14 +453,11 @@ async fn app_version(app: AppHandle) -> String {
 }
 
 async fn find_update(app: &AppHandle) -> R<Option<UpdateInfo>> {
-    let up = app
-        .updater()
-        .map_err(es)?
-        .check()
-        .await
-        .map_err(|e| format!("检查更新失败：{e}"))?;
-    let info = up.map(|u| UpdateInfo { version: u.version.clone(), notes: u.body.clone().unwrap_or_default() });
+    let current = app.package_info().version.to_string();
+    let found = update::check(&current).await?;
+    let info = found.as_ref().map(|f| UpdateInfo { version: f.version.clone(), notes: f.notes.clone() });
     *app.state::<AppState>().update.lock().unwrap() = info.clone();
+    *app.state::<AppState>().update_found.lock().unwrap() = found;
     Ok(info)
 }
 
@@ -474,20 +472,26 @@ async fn pending_update(app: AppHandle) -> Option<UpdateInfo> {
     app.state::<AppState>().update.lock().unwrap().clone()
 }
 
-/// 下载并安装新版本，装好后自动重启。
+/// 下载并安装新版本。Windows 装好后自动重新打开；Mac 换好后自动重新打开，
+/// 换不了时打开安装包，返回一句提示让用户自己拖进"应用程序"。
 #[tauri::command]
-async fn install_update(app: AppHandle) -> R<()> {
-    let up = app
-        .updater()
-        .map_err(es)?
-        .check()
-        .await
-        .map_err(|e| format!("检查更新失败：{e}"))?
-        .ok_or("已经是最新版本")?;
-    up.download_and_install(|_, _| {}, || {})
-        .await
-        .map_err(|e| format!("更新失败：{e}"))?;
-    app.restart();
+async fn install_update(app: AppHandle) -> R<Option<String>> {
+    let mut found = app.state::<AppState>().update_found.lock().unwrap().clone();
+    if found.is_none() {
+        find_update(&app).await?;
+        found = app.state::<AppState>().update_found.lock().unwrap().clone();
+    }
+    let found = found.ok_or("已经是最新版本")?;
+    let path = update::download(&found.asset).await?;
+    match update::install(&path)? {
+        update::Installed::Restarting => {
+            app.exit(0);
+            Ok(None)
+        }
+        update::Installed::OpenedPackage => Ok(Some(
+            "已经打开新版本的安装包：请先退出随手记，再把 QuickNote 拖到“应用程序”里替换旧版本。".into(),
+        )),
+    }
 }
 
 #[tauri::command]
@@ -583,7 +587,6 @@ pub fn run() {
     start_selftest_watchdog();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -612,6 +615,7 @@ pub fn run() {
                 settings_path,
                 clip: clip_state,
                 update: Mutex::new(None),
+                update_found: Mutex::new(None),
                 hotkey_error: Mutex::new(None),
             });
 
