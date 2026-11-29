@@ -478,7 +478,10 @@ function banners() {
   return h;
 }
 
+// 每次重画加一；画到一半发现又有新的一次（比如刚切到别的页面），就不再往页面上写，免得把新页面盖掉
+let renderSeq = 0;
 async function renderList() {
+  const tok = ++renderSeq;
   renderHead();
   if (state.view === 'settings') return renderSettings();
   if (state.view === 'calendar' && !state.query) return renderCalendar();
@@ -486,12 +489,14 @@ async function renderList() {
   if (state.view === 'plan' && !state.query) return renderPlan();
   const view = state.query ? 'search' : state.view;
   const items = await invoke('list_items', { view, category: state.category || null, query: state.query || null });
+  if (tok !== renderSeq) return;
   if (view === 'today' && !state.category) {
     state.todayLeft = items.length;
     renderHead();
   }
   let h = banners();
   if (view === 'today' && !state.category) h += await briefCard();
+  if (tok !== renderSeq) return;
   if (!items.length) h += emptyState();
   else if (view === 'today' && !state.category) h += todayGroups(items);
   else if ((view === 'upcoming' || view === 'all') && !state.query) h += byDay(items);
@@ -1214,7 +1219,9 @@ listEl.addEventListener('keydown', (e) => {
 const MILESTONES = { streak: [3, 7, 30, 100], total: [10, 100, 500, 1000] };
 
 async function renderReview() {
+  const tok = renderSeq;
   const s = (state.stats = await invoke('stats', { start: heatStart() }));
+  if (tok !== renderSeq) return;
   const days = s.days;
   const t = (new Date().getDay() + 6) % 7;
   const sum = (a, k) => a.reduce((x, d) => x + d[k], 0);
@@ -1320,7 +1327,9 @@ async function renderCalendar() {
   // 从这个月 1 号所在那周的周一开始，画 6 周
   const start = new Date(m.getFullYear(), m.getMonth(), 1 - ((m.getDay() + 6) % 7));
   const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 42);
+  const tok = renderSeq;
   const items = await invoke('list_range', { start: ymd(start), end: ymd(end) });
+  if (tok !== renderSeq) return;
   const byDate = {};
   for (const it of items) (byDate[it.due_at.slice(0, 10)] ||= []).push(it);
 
