@@ -280,6 +280,58 @@
     await sleep(600);
     return n + ' 栏';
   });
+  // ---------- AI 助手（CI 里没有 AI Key，测本地规则这条路） ----------
+  await step('今日简报', async () => {
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await sleep(900);
+    const card = document.querySelector('#list .brief');
+    if (!card) throw new Error('「今天」页没有简报');
+    const b = await invoke('daily_brief');
+    if (!b.text || b.text.length < 4) throw new Error('简报是空的');
+    await invoke('brief_alert');
+    return b.text.slice(0, 40);
+  });
+  await step('拖延提醒 → 放进稍后处理', async () => {
+    const it = await invoke('add_item', { raw: '今天 23:00 更新 CRM 客户资料' });
+    for (let i = 0; i < 3; i++) await invoke('snooze_item', { id: it.id, mode: 'tomorrow' });
+    await sleep(900);
+    const row = [...document.querySelectorAll('#list .nudge.postponed')].find((e) => e.textContent.includes('CRM'));
+    if (!row) throw new Error('推了 3 次，简报里没有提醒');
+    row.querySelector('[data-act="nudge-someday"]').click();
+    await sleep(900);
+    if (!(await items('later')).some((i) => i.id === it.id)) throw new Error('没有放进稍后处理');
+    if ([...document.querySelectorAll('#list .nudge.postponed')].some((e) => e.textContent.includes('CRM'))) throw new Error('放进稍后处理后提醒还在');
+    return row.querySelector('.nd-t').textContent;
+  });
+  await step('起草周计划（没设置 AI 按待办列）', async () => {
+    await invoke('add_item', { raw: '今天 22:00 SG-DLX-261120-RK 发货' });
+    document.querySelector('#side .nav[data-view="plan"]').click();
+    await sleep(800);
+    const before = (await wk()).lines.length;
+    document.querySelector('#head [data-act="plan-draft"]').click();
+    await sleep(1200);
+    const panel = document.querySelector('#list .draft');
+    if (!panel || panel.classList.contains('loading')) throw new Error('没有出现起草结果');
+    const rows = panel.querySelectorAll('.draft-row input');
+    if (!rows.length) throw new Error('应该列出这周要做的待办：' + panel.textContent.trim().slice(0, 80));
+    panel.querySelector('[data-act="draft-add"]').click();
+    await sleep(900);
+    const w = await wk();
+    if (w.lines.length !== before + rows.length) throw new Error(`加进去的行数不对：${before} → ${w.lines.length}`);
+    if (!w.lines.some((l) => l.text.includes('SG-DLX-261120-RK') && l.section === '待发货')) throw new Error('发货的没放进「待发货」');
+    if (document.querySelector('#list .draft')) throw new Error('加完后面板没关');
+    return `加了 ${rows.length} 项`;
+  });
+  await step('设置里的 AI 助手', async () => {
+    document.querySelector('#side .nav[data-view="settings"]').click();
+    await sleep(600);
+    if (!document.getElementById('s-brief') || !document.getElementById('s-stale')) throw new Error('没有简报、拖延提醒的设置');
+    const s = await invoke('get_settings');
+    if (s.brief_on !== true || s.stale_days !== 7) throw new Error('默认值不对：' + s.brief_on + ' ' + s.stale_days);
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await sleep(600);
+    return 'ok';
+  });
   await step('list rendered', async () => {
     const n = document.querySelectorAll('#list .item').length;
     if (!n) throw new Error('列表没显示');

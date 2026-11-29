@@ -70,17 +70,27 @@ pub async fn organize(
     local_hint: &str,
     examples: &[(String, String)],
 ) -> Result<AiOut, String> {
+    let user = format!("{raw}\n\n（本地规则识别的时间，仅供参考：{local_hint}）");
+    let content = chat(cfg, &system_prompt(now, categories, examples), &user, 0.2, 40).await?;
+    extract_json(&content).ok_or_else(|| {
+        let short: String = content.chars().take(200).collect();
+        format!("AI 没有按格式回复：{short}")
+    })
+}
+
+/// 调一次对话接口，返回 AI 回复的文字
+pub async fn chat(cfg: &ProviderCfg, system: &str, user: &str, temperature: f32, timeout_secs: u64) -> Result<String, String> {
     let url = format!("{}/chat/completions", cfg.base_url.trim().trim_end_matches('/'));
     let body = serde_json::json!({
         "model": cfg.model.trim(),
-        "temperature": 0.2,
+        "temperature": temperature,
         "messages": [
-            {"role": "system", "content": system_prompt(now, categories, examples)},
-            {"role": "user", "content": format!("{raw}\n\n（本地规则识别的时间，仅供参考：{local_hint}）")},
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
         ],
     });
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(40))
+        .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| e.to_string())?;
     let resp = client
@@ -97,11 +107,23 @@ pub async fn organize(
         return Err(format!("AI 服务返回错误 {status}：{short}"));
     }
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("AI 回复格式不对：{e}"))?;
-    let content = v["choices"][0]["message"]["content"].as_str().unwrap_or_default();
-    extract_json(content).ok_or_else(|| {
-        let short: String = content.chars().take(200).collect();
-        format!("AI 没有按格式回复：{short}")
-    })
+    Ok(v["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_string())
+}
+
+/// 按顺序试几家服务商（主的不通就用备用的），返回第一家的回复
+pub async fn chat_any(cfgs: &[ProviderCfg], system: &str, user: &str, temperature: f32, timeout_secs: u64) -> Result<String, String> {
+    let mut last = "还没设置 AI".to_string();
+    for cfg in cfgs {
+        match chat(cfg, system, user, temperature, timeout_secs).await {
+            Ok(t) if !t.trim().is_empty() => return Ok(t),
+            Ok(_) => last = "AI 没有回复内容".into(),
+            Err(e) => {
+                eprintln!("AI 调用失败（{}）：{e}", cfg.base_url);
+                last = e;
+            }
+        }
+    }
+    Err(last)
 }
 
 /// 取服务商的模型列表，去掉明显不是聊天用的（向量、语音、画图等）。

@@ -52,6 +52,8 @@ const state = {
   calMonth: null, calSel: null, models: {},
   stats: null, heatMode: 'created', justCleared: false, todayLeft: null,
   planWeek: null, planData: null, planNew: null, planEdit: null, planRemind: null,
+  // AI 助手：今日简报、起草周计划的面板
+  brief: null, planDraft: null,
 };
 const $ = (id) => document.getElementById(id);
 const listEl = $('list');
@@ -472,6 +474,7 @@ async function renderList() {
     renderHead();
   }
   let h = banners();
+  if (view === 'today' && !state.category) h += await briefCard();
   if (!items.length) h += emptyState();
   else if (view === 'today' && !state.category) h += todayGroups(items);
   else if ((view === 'upcoming' || view === 'all') && !state.query) h += byDay(items);
@@ -517,6 +520,14 @@ document.querySelector('.page').addEventListener('click', async (e) => {
   if (act === 'cal-today') { state.calMonth = null; state.calSel = null; await renderCalendar(); return renderHead(); }
   if (act === 'cal-day') { state.calSel = btn.dataset.date; updatePreview(); return renderCalendar(); }
   if (act === 'heat-mode') { state.heatMode = btn.dataset.mode; return renderReview(); }
+  if (act.startsWith('brief-') || act.startsWith('nudge-')) {
+    try { await assistAction(act, btn); } catch (err) { toast(String(err), true); }
+    return;
+  }
+  if (act === 'plan-draft' || act.startsWith('draft-')) {
+    try { await draftAction(act); } catch (err) { toast(String(err), true); }
+    return;
+  }
   if (act.startsWith('plan-')) {
     try { await planAction(act, btn); } catch (err) { toast(String(err), true); }
     return;
@@ -779,6 +790,13 @@ function renderSettings() {
       <div id="s-cat-msg" class="msg"></div>
     </section>
     <section>
+      <h3>${icon('sparkle')}AI 助手</h3>
+      <p class="desc">每天早上的简报、拖延提醒、起草周计划。设置了 AI 由 AI 来写；没设置也会按本地规则提醒你。</p>
+      <div class="row"><label>今日简报</label><label class="switch-row"><input id="s-brief" type="checkbox" ${draft.brief_on ? 'checked' : ''} />每天 9:00 弹出今日简报：今天要做的、过期的、该跟进的客户</label></div>
+      <div class="row"><label>拖延提醒</label><div class="inline stale">客户超过 <input id="s-stale" class="num" type="number" min="1" max="90" value="${draft.stale_days}" /> 天没动静，就在简报里提醒我跟进</div></div>
+      <p class="help" style="margin:-4px 0 0 106px">待办往后推了 3 次、过期 3 天以上的，也会在简报里提醒。</p>
+    </section>
+    <section>
       <h3>${icon('target')}周计划</h3>
       <p class="desc">每周一张，照你的「本周工作台」分成几栏。栏目改名后，以前几周的也跟着改；删除一栏只删这周和以后的，以前几周的翻回去还能看到。</p>
       <div class="cat-list">${psecs.map((c, i) => `<div class="cat-row" data-psec="${esc(c)}">
@@ -830,6 +848,9 @@ function readDraft() {
   draft.no_time_today = listEl.querySelector('[name=s-notime]:checked').value === 'today';
   draft.plan_monday = $('s-plan-mon').checked;
   draft.plan_friday = $('s-plan-fri').checked;
+  draft.brief_on = $('s-brief').checked;
+  const sd = parseInt($('s-stale').value, 10);
+  draft.stale_days = sd >= 1 && sd <= 90 ? sd : 7;
 }
 
 function setMsg(id, text, cls = '') {

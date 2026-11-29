@@ -1,4 +1,5 @@
 mod ai;
+mod assist;
 mod clip;
 mod db;
 mod plan;
@@ -163,6 +164,20 @@ fn register_hotkey(app: &AppHandle, hotkey: &str) -> R<()> {
 
 // ---------- AI ----------
 
+/// 要用的 AI 服务商：当前的，加上备用的（只算填了 Key 的）
+fn ai_cfgs(s: &settings::Settings) -> Vec<settings::ProviderCfg> {
+    let mut order = vec![s.provider.clone()];
+    if !s.fallback.is_empty() && s.fallback != s.provider {
+        order.push(s.fallback.clone());
+    }
+    order
+        .iter()
+        .filter_map(|k| s.providers.get(k))
+        .filter(|c| !c.api_key.trim().is_empty())
+        .cloned()
+        .collect()
+}
+
 fn spawn_ai(app: &AppHandle, id: i64) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move { run_ai(app, id).await });
@@ -180,16 +195,7 @@ async fn run_ai(app: AppHandle, id: i64) {
         let ex = db::recent_corrections(&db, 10).unwrap_or_default();
         (it.raw, st.settings.lock().unwrap().clone(), ex)
     };
-    let mut order = vec![s.provider.clone()];
-    if !s.fallback.is_empty() && s.fallback != s.provider {
-        order.push(s.fallback.clone());
-    }
-    let cfgs: Vec<settings::ProviderCfg> = order
-        .iter()
-        .filter_map(|k| s.providers.get(k))
-        .filter(|c| !c.api_key.trim().is_empty())
-        .cloned()
-        .collect();
+    let cfgs = ai_cfgs(&s);
     if cfgs.is_empty() {
         {
             let db = st.db.lock().unwrap();
@@ -232,9 +238,9 @@ async fn run_ai(app: AppHandle, id: i64) {
 fn tick(app: &AppHandle) {
     let st = app.state::<AppState>();
     let t = now();
-    let (mon, fri) = {
+    let (mon, fri, brief_on) = {
         let s = st.settings.lock().unwrap();
-        (s.plan_monday, s.plan_friday)
+        (s.plan_monday, s.plan_friday, s.brief_on)
     };
     let (fired, retry) = {
         let db = st.db.lock().unwrap();
@@ -255,6 +261,308 @@ fn tick(app: &AppHandle) {
     }
     for id in retry {
         spawn_ai(app, id);
+    }
+    // 每天 9:00 以后第一次检查时生成今日简报，有事要说就弹出来（下午 2 点以后开机就不弹了）
+    if brief_on && (9..14).contains(&t.hour()) {
+        let key = format!("brief-state:{}", t.date());
+        let fresh = {
+            let db = st.db.lock().unwrap();
+            let none = assist::kv_get(&db, &key).ok().flatten().is_none();
+            if none {
+                let _ = assist::kv_set(&db, &key, "making");
+            }
+            none
+        };
+        if fresh {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                // 「今天」页正在写简报的话等它写完，再按 9 点的情况重写一遍
+                for _ in 0..60 {
+                    if !BRIEF_MAKING.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                let (worth, _) = make_brief(&app).await;
+                {
+                    let st = app.state::<AppState>();
+                    let db = st.db.lock().unwrap();
+                    let _ = assist::kv_set(&db, &key, if worth { "alert" } else { "skip" });
+                }
+                emit_changed(&app);
+                if worth {
+                    ping_reminder(&app);
+                }
+            });
+        }
+    }
+}
+
+// ---------- 今日简报 ----------
+
+#[derive(Serialize, serde::Deserialize, Clone)]
+struct BriefText {
+    text: String,
+    ai: bool,
+    at: String,
+    /// 写的时候简报说到的那些事（见 Facts::signature）
+    #[serde(default)]
+    sig: String,
+}
+
+fn brief_key(day: NaiveDate) -> String {
+    format!("brief:{day}")
+}
+
+static BRIEF_MAKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 生成今天的简报并存起来（有 AI 用 AI 写，没有就用本地拼的句子）。
+/// 返回（有没有值得弹出来说的事, 这次有没有写好存起来）；别处正在写时直接返回。
+async fn make_brief(app: &AppHandle) -> (bool, bool) {
+    use std::sync::atomic::Ordering;
+    let st = app.state::<AppState>();
+    let t = now();
+    let s = st.settings.lock().unwrap().clone();
+    let facts = {
+        let db = st.db.lock().unwrap();
+        match assist::facts(&db, t, s.stale_days) {
+            Ok(f) => f,
+            Err(_) => return (false, false),
+        }
+    };
+    let worth = facts.worth_telling() || (t.weekday() == chrono::Weekday::Mon && facts.plan_total == 0);
+    if BRIEF_MAKING.swap(true, Ordering::SeqCst) {
+        return (worth, false);
+    }
+    let mut out = BriefText { text: assist::local_text(&facts, t), ai: false, at: timeparse::fmt_dt(t), sig: facts.signature() };
+    let cfgs = ai_cfgs(&s);
+    if !cfgs.is_empty() {
+        let (sys, user) = assist::brief_prompt(&facts, t);
+        match ai::chat_any(&cfgs, &sys, &user, 0.5, 30).await {
+            Ok(text) => {
+                if let Some(c) = assist::clean_brief(&text) {
+                    out.text = c;
+                    out.ai = true;
+                }
+            }
+            Err(e) => eprintln!("简报 AI 失败：{e}"),
+        }
+    }
+    {
+        let db = st.db.lock().unwrap();
+        let _ = assist::kv_set(&db, &brief_key(t.date()), &serde_json::to_string(&out).unwrap_or_default());
+    }
+    BRIEF_MAKING.store(false, Ordering::SeqCst);
+    (worth, true)
+}
+
+#[derive(Serialize)]
+struct BriefOut {
+    facts: assist::Facts,
+    text: String,
+    ai: bool,
+    at: Option<String>,
+    /// AI 正在写，等一下会刷新
+    making: bool,
+}
+
+fn brief_now(app: &AppHandle) -> R<BriefOut> {
+    let st = app.state::<AppState>();
+    let t = now();
+    let (stale, has_ai) = {
+        let s = st.settings.lock().unwrap();
+        (s.stale_days, !ai_cfgs(&s).is_empty())
+    };
+    let (facts, cached) = {
+        let db = st.db.lock().unwrap();
+        let f = assist::facts(&db, t, stale).map_err(es)?;
+        let c = assist::kv_get(&db, &brief_key(t.date()))
+            .map_err(es)?
+            .and_then(|v| serde_json::from_str::<BriefText>(&v).ok());
+        (f, c)
+    };
+    Ok(match cached {
+        // AI 写的：事情变了、又过了一小时以上，标成过时（daily_brief 会在后台重写）
+        Some(c) if c.ai => {
+            let old = parse_dt(&c.at).map(|a| t - a > chrono::Duration::minutes(60)).unwrap_or(true);
+            let stale = old && c.sig != facts.signature() && has_ai;
+            BriefOut { facts, text: c.text, ai: true, at: if stale { None } else { Some(c.at) }, making: stale }
+        }
+        // 本地拼的句子：每次按现在的情况重新拼。有 AI 的话让 AI 重写（上次没写成的，半小时后再试）
+        Some(c) => {
+            let retry = has_ai && parse_dt(&c.at).map(|a| t - a > chrono::Duration::minutes(30)).unwrap_or(true);
+            BriefOut { text: assist::local_text(&facts, t), facts, ai: false, at: if retry { None } else { Some(c.at) }, making: retry }
+        }
+        // 今天还没生成过
+        None => BriefOut { text: assist::local_text(&facts, t), facts, ai: false, at: None, making: has_ai },
+    })
+}
+
+/// 「今天」页顶上的简报。今天还没生成过就先给本地的句子，同时让 AI 在后台写，写好了会刷新。
+#[tauri::command]
+fn daily_brief(app: AppHandle) -> R<BriefOut> {
+    let mut out = brief_now(&app)?;
+    if out.at.is_none() {
+        if BRIEF_MAKING.load(std::sync::atomic::Ordering::SeqCst) {
+            out.making = true;
+        } else {
+            let app2 = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if make_brief(&app2).await.1 {
+                    emit_changed(&app2);
+                }
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// 点「刷新」：按现在的情况重新写一遍
+#[tauri::command]
+async fn refresh_brief(app: AppHandle) -> R<BriefOut> {
+    if !make_brief(&app).await.1 {
+        return Err("简报正在生成，稍等一下再点".into());
+    }
+    let out = brief_now(&app)?;
+    emit_changed(&app);
+    Ok(out)
+}
+
+#[derive(Serialize)]
+struct BriefAlert {
+    text: String,
+}
+
+/// 提醒窗口里要显示的简报（9:00 弹出、还没点过的）
+#[tauri::command]
+fn brief_alert(st: State<AppState>) -> R<Option<BriefAlert>> {
+    let t = now();
+    let stale = st.settings.lock().unwrap().stale_days;
+    let db = st.db.lock().unwrap();
+    if assist::kv_get(&db, &format!("brief-state:{}", t.date())).map_err(es)?.as_deref() != Some("alert") {
+        return Ok(None);
+    }
+    let cached = assist::kv_get(&db, &brief_key(t.date()))
+        .map_err(es)?
+        .and_then(|v| serde_json::from_str::<BriefText>(&v).ok())
+        .map(|b| b.text);
+    let text = match cached {
+        Some(t) => t,
+        None => assist::local_text(&assist::facts(&db, t, stale).map_err(es)?, t),
+    };
+    Ok(Some(BriefAlert { text }))
+}
+
+/// 提醒窗口里简报上的按钮：open 打开「今天」；ok 知道了
+#[tauri::command]
+fn brief_act(app: AppHandle, st: State<AppState>, act: String) -> R<()> {
+    {
+        let db = st.db.lock().unwrap();
+        assist::kv_set(&db, &format!("brief-state:{}", now().date()), "done").map_err(es)?;
+    }
+    if act == "open" {
+        show_main(&app);
+        let _ = app.emit("open-view", "today");
+    }
+    emit_changed(&app);
+    Ok(())
+}
+
+/// 拖延提醒上的按钮。key：code:IL-SLA / item:12。
+/// act：later 先不管（一周内不再提醒）；follow 今天跟进（记一条「跟进 IL-SLA」）；someday 放进稍后处理
+#[tauri::command]
+fn nudge_act(app: AppHandle, st: State<AppState>, key: String, act: String) -> R<Option<i64>> {
+    let t = now();
+    let cats = st.settings.lock().unwrap().categories.clone();
+    let mut new_id = None;
+    {
+        let db = st.db.lock().unwrap();
+        match act.as_str() {
+            "later" => assist::dismiss(&db, &key, t + chrono::Duration::days(7)).map_err(es)?,
+            "follow" => {
+                let code = key.strip_prefix("code:").ok_or("不是客户提醒")?;
+                // 今天 17:00 提醒；已经过了 16 点就一小时后
+                let due = if t.hour() < 16 {
+                    t.date().and_hms_opt(17, 0, 0).unwrap()
+                } else {
+                    timeparse::snooze_hour(t)
+                };
+                let title = format!("跟进 {code}");
+                let plan = timeparse::plan_for(Kind::Remind, Some(due), t);
+                let id = db::insert(&db, &title, &title, &plan, t).map_err(es)?;
+                let cat = if cats.iter().any(|c| c == "客户跟进") { "客户跟进" } else { "" };
+                db.execute("UPDATE items SET ai_status = 'user', category = ?2 WHERE id = ?1", rusqlite::params![id, cat])
+                    .map_err(es)?;
+                assist::dismiss(&db, &key, t + chrono::Duration::days(3)).map_err(es)?;
+                new_id = Some(id);
+            }
+            "someday" => {
+                let id: i64 = key.strip_prefix("item:").and_then(|v| v.parse().ok()).ok_or("不是待办提醒")?;
+                db.execute(
+                    "UPDATE items SET kind = 'none', due_at = NULL, next_remind_at = NULL, alerting = 0, needs_review = 0, postponed = 0 WHERE id = ?1",
+                    [id],
+                )
+                .map_err(es)?;
+            }
+            _ => return Err("不认识的操作".into()),
+        }
+    }
+    emit_changed(&app);
+    Ok(new_id)
+}
+
+// ---------- AI 起草周计划 ----------
+
+#[derive(Serialize)]
+struct DraftOut {
+    lines: Vec<assist::Suggestion>,
+    ai: bool,
+    note: String,
+}
+
+/// 起草某一周的计划（不给就是本周）：有 AI 用 AI，没有或调不通就按本地规则挑
+#[tauri::command]
+async fn plan_draft(app: AppHandle, week: Option<String>) -> R<DraftOut> {
+    let st = app.state::<AppState>();
+    let t = now();
+    let w = match week {
+        Some(w) => plan_week_arg(&w)?,
+        None => plan::week_key(t.date()),
+    };
+    let s = st.settings.lock().unwrap().clone();
+    let (local, prompt, existing) = {
+        let db = st.db.lock().unwrap();
+        let local = assist::draft_local(&db, &w, &s.plan_sections, t, s.stale_days).map_err(es)?;
+        let prompt = assist::draft_prompt(&db, &w, &s.plan_sections, t, s.stale_days).map_err(es)?;
+        let existing: Vec<String> = plan::week(&db, &w, &s.plan_sections, t).map_err(es)?.lines.into_iter().map(|l| l.text).collect();
+        (local, prompt, existing)
+    };
+    let cfgs = ai_cfgs(&s);
+    let fallback = |why: &str| DraftOut {
+        note: if local.is_empty() {
+            format!("{why}，也没找到这周要做的待办。")
+        } else {
+            format!("{why}，先按这周要做的待办列了一份。")
+        },
+        lines: local.clone(),
+        ai: false,
+    };
+    if cfgs.is_empty() {
+        return Ok(fallback("还没设置 AI"));
+    }
+    match ai::chat_any(&cfgs, &prompt.0, &prompt.1, 0.3, 60).await {
+        Ok(text) => match assist::parse_draft(&text, &s.plan_sections, &existing) {
+            Some(lines) => Ok(DraftOut {
+                note: if lines.is_empty() { "AI 觉得这周没有要新加的。".into() } else { String::new() },
+                lines,
+                ai: true,
+            }),
+            None => Ok(fallback("AI 没有按格式回复")),
+        },
+        Err(e) => {
+            eprintln!("起草周计划 AI 失败：{e}");
+            Ok(fallback("AI 没连上"))
+        }
     }
 }
 
@@ -1051,6 +1359,12 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             add_item,
+            daily_brief,
+            refresh_brief,
+            brief_alert,
+            brief_act,
+            nudge_act,
+            plan_draft,
             list_items,
             counts,
             update_item,
