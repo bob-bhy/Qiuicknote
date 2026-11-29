@@ -95,6 +95,7 @@ const ICONS = {
   refresh: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>',
   chart: '<path d="M3.5 20.5h17"/><path d="M7 16.5v-5M12 16.5V7M17 16.5v-8"/>',
   flame: '<path d="M12 21a6 6 0 0 0 6-6c0-3.4-2.2-5.5-3.6-8-.5 1.8-1.3 2.9-2.4 3.5.2-2.8-1-5.3-3.5-7 .3 3-1.6 5-3 7.2A6.6 6.6 0 0 0 6 15a6 6 0 0 0 6 6z"/><path d="M12 21a2.5 2.5 0 0 1-2.5-2.5c0-1.6 1.3-2.4 2.5-4 1.2 1.6 2.5 2.4 2.5 4A2.5 2.5 0 0 1 12 21z"/>',
+  target: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r=".8" fill="currentColor"/>',
   award: '<circle cx="12" cy="9" r="5.5"/><path d="M8.8 13.5L7.5 21l4.5-2.5 4.5 2.5-1.3-7.5"/>',
 };
 
@@ -122,7 +123,7 @@ function targetView(it) {
   if (it.kind === 'none' || !it.due_at) return 'later';
   return parseDt(it.due_at) < startOfTomorrow() ? 'today' : 'upcoming';
 }
-const VIEW_NAMES = { today: '今天', upcoming: '接下来', calendar: '日历', later: '稍后处理', all: '全部待办', done: '已完成', review: '回顾' };
+const VIEW_NAMES = { today: '今天', upcoming: '接下来', calendar: '日历', later: '稍后处理', all: '全部待办', done: '已完成', review: '回顾', plan: '本周计划' };
 
 // 分组标题：今天 / 明天 · 11月30日 周一 / 12月2日 周三
 function dayTitle(d) {

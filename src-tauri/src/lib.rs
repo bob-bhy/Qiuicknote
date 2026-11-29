@@ -1,6 +1,7 @@
 mod ai;
 mod clip;
 mod db;
+mod plan;
 mod settings;
 mod timeparse;
 mod update;
@@ -231,6 +232,10 @@ async fn run_ai(app: AppHandle, id: i64) {
 fn tick(app: &AppHandle) {
     let st = app.state::<AppState>();
     let t = now();
+    let (mon, fri) = {
+        let s = st.settings.lock().unwrap();
+        (s.plan_monday, s.plan_friday)
+    };
     let (fired, retry) = {
         let db = st.db.lock().unwrap();
         let due = db::due_to_fire(&db, t).unwrap_or_default();
@@ -238,7 +243,9 @@ fn tick(app: &AppHandle) {
             let next = timeparse::repeat_after_fire(it.kind, it.due_at.as_deref().and_then(parse_dt), t);
             let _ = db::mark_fired(&db, it.id, next, t);
         }
-        (!due.is_empty(), db::pending_ai(&db, t).unwrap_or_default())
+        let _ = plan::ensure_carry(&db, t);
+        let prompted = plan::fire_prompts(&db, t, mon, fri).unwrap_or(false);
+        (!due.is_empty() || prompted, db::pending_ai(&db, t).unwrap_or_default())
     };
     if fired {
         emit_changed(app);
@@ -426,6 +433,236 @@ fn move_category(app: AppHandle, name: String, delta: i32) -> R<Vec<String>> {
     Ok(cats)
 }
 
+// ---------- 周计划 ----------
+
+fn plan_week_arg(week: &str) -> R<String> {
+    plan::parse_week(week).ok_or_else(|| "日期不对".to_string())
+}
+
+/// 某一周的计划；week 不给就是本周。打开本周时，上周没做完的会先带过来，周一的提醒也就不用再弹了。
+#[tauri::command]
+fn plan_week(app: AppHandle, st: State<AppState>, week: Option<String>) -> R<plan::Week> {
+    let t = now();
+    let cur = plan::week_key(t.date());
+    let w = match week {
+        Some(w) => plan_week_arg(&w)?,
+        None => cur.clone(),
+    };
+    let secs = st.settings.lock().unwrap().plan_sections.clone();
+    let (wk, was_alerting) = {
+        let db = st.db.lock().unwrap();
+        let mut was = false;
+        if w == cur {
+            plan::ensure_carry(&db, t).map_err(es)?;
+            was = !plan::alerting(&db, t).map_err(es)?.is_empty();
+            plan::seen(&db, t).map_err(es)?;
+        }
+        (plan::week(&db, &w, &secs, t).map_err(es)?, was)
+    };
+    if was_alerting {
+        // 让提醒弹窗收起周计划的提醒
+        emit_changed(&app);
+    }
+    Ok(wk)
+}
+
+/// 加几行（粘贴多行时一次加好几行）。after：插在哪一行后面，不给就加在最后。
+#[tauri::command]
+fn plan_add(app: AppHandle, st: State<AppState>, week: String, section: String, texts: Vec<String>, after: Option<i64>) -> R<Vec<i64>> {
+    let w = plan_week_arg(&week)?;
+    let ids = {
+        let db = st.db.lock().unwrap();
+        plan::add(&db, &w, section.trim(), &texts, after, now()).map_err(es)?
+    };
+    emit_changed(&app);
+    Ok(ids)
+}
+
+#[tauri::command]
+fn plan_edit(app: AppHandle, st: State<AppState>, id: i64, text: String) -> R<()> {
+    if text.trim().is_empty() {
+        return Err("内容不能是空的".into());
+    }
+    {
+        let db = st.db.lock().unwrap();
+        plan::edit(&db, id, &text).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn plan_toggle(app: AppHandle, st: State<AppState>, id: i64, done: bool) -> R<()> {
+    {
+        let db = st.db.lock().unwrap();
+        plan::set_done(&db, id, done, now()).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn plan_delete(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
+    {
+        let db = st.db.lock().unwrap();
+        plan::delete(&db, id).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn plan_restore(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
+    {
+        let db = st.db.lock().unwrap();
+        plan::restore(&db, id).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(())
+}
+
+/// 给计划里的一行设提醒（会变成一条待办，到点弹出来）。
+#[tauri::command]
+fn plan_set_remind(app: AppHandle, st: State<AppState>, id: i64, due_at: String) -> R<()> {
+    let due = parse_dt(&due_at).ok_or("时间不对")?;
+    {
+        let db = st.db.lock().unwrap();
+        plan::set_remind(&db, id, due, now()).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn plan_clear_remind(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
+    {
+        let db = st.db.lock().unwrap();
+        plan::clear_remind(&db, id).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(())
+}
+
+/// 正在提醒的「定本周计划」「回顾这一周」
+#[tauri::command]
+fn plan_prompts(st: State<AppState>) -> R<Vec<plan::Prompt>> {
+    let db = st.db.lock().unwrap();
+    plan::alerting(&db, now()).map_err(es)
+}
+
+/// act：open 打开周计划；hour 一小时后再提醒；ok 知道了
+#[tauri::command]
+fn plan_prompt_act(app: AppHandle, st: State<AppState>, kind: String, act: String) -> R<()> {
+    {
+        let db = st.db.lock().unwrap();
+        plan::prompt_act(&db, &kind, &act, now()).map_err(es)?;
+    }
+    if act == "open" {
+        show_main(&app);
+        let _ = app.emit("open-view", "plan");
+    }
+    emit_changed(&app);
+    Ok(())
+}
+
+fn save_plan_sections(app: &AppHandle, f: impl FnOnce(&mut Vec<String>) -> R<()>) -> R<Vec<String>> {
+    let st = app.state::<AppState>();
+    let mut s = st.settings.lock().unwrap();
+    let mut secs = s.plan_sections.clone();
+    f(&mut secs)?;
+    s.plan_sections = secs.clone();
+    settings::save(&st.settings_path, &s)?;
+    Ok(secs)
+}
+
+fn clean_section(name: &str) -> R<String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err("栏目名不能是空的".into());
+    }
+    if n.chars().count() > 16 {
+        return Err("栏目名最多 16 个字".into());
+    }
+    Ok(n.to_string())
+}
+
+#[tauri::command]
+fn plan_section_add(app: AppHandle, name: String) -> R<Vec<String>> {
+    let name = clean_section(&name)?;
+    let secs = save_plan_sections(&app, |c| {
+        if c.contains(&name) {
+            return Err(format!("已经有「{name}」这一栏了"));
+        }
+        c.push(name.clone());
+        Ok(())
+    })?;
+    emit_changed(&app);
+    Ok(secs)
+}
+
+#[tauri::command]
+fn plan_section_rename(app: AppHandle, old: String, new: String) -> R<Vec<String>> {
+    let new = clean_section(&new)?;
+    let secs = save_plan_sections(&app, |c| {
+        if old == new {
+            return Ok(());
+        }
+        if c.contains(&new) {
+            return Err(format!("已经有「{new}」这一栏了"));
+        }
+        let i = c.iter().position(|x| *x == old).ok_or("找不到这一栏")?;
+        c[i] = new.clone();
+        Ok(())
+    })?;
+    {
+        let st = app.state::<AppState>();
+        let db = st.db.lock().unwrap();
+        plan::rename_section(&db, &old, &new).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(secs)
+}
+
+/// 删除栏目：这周和以后的这一栏内容一起删掉，以前几周的留着。
+#[tauri::command]
+fn plan_section_delete(app: AppHandle, name: String) -> R<Vec<String>> {
+    let secs = save_plan_sections(&app, |c| {
+        if c.len() <= 1 {
+            return Err("至少要留一栏".into());
+        }
+        c.retain(|x| *x != name);
+        Ok(())
+    })?;
+    {
+        let st = app.state::<AppState>();
+        let db = st.db.lock().unwrap();
+        plan::delete_section(&db, &name, now()).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(secs)
+}
+
+#[tauri::command]
+fn plan_section_move(app: AppHandle, name: String, delta: i32) -> R<Vec<String>> {
+    let secs = save_plan_sections(&app, |c| {
+        let i = c.iter().position(|x| *x == name).ok_or("找不到这一栏")?;
+        let j = i as i32 + delta;
+        if j >= 0 && (j as usize) < c.len() {
+            c.swap(i, j as usize);
+        }
+        Ok(())
+    })?;
+    emit_changed(&app);
+    Ok(secs)
+}
+
+/// 删除栏目前问一下：这周这一栏有几行
+#[tauri::command]
+fn plan_section_count(st: State<AppState>, name: String) -> R<i64> {
+    let db = st.db.lock().unwrap();
+    plan::section_count(&db, &name, now()).map_err(es)
+}
+
 #[tauri::command]
 fn update_item(
     app: AppHandle,
@@ -455,7 +692,9 @@ fn update_item(
 fn complete_item(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
     {
         let db = st.db.lock().unwrap();
-        db::complete(&db, id, now()).map_err(es)?;
+        let t = now();
+        db::complete(&db, id, t).map_err(es)?;
+        plan::on_item_done(&db, id, t).map_err(es)?;
     }
     emit_changed(&app);
     Ok(())
@@ -470,6 +709,7 @@ fn reopen_item(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
         let plan = timeparse::plan_for(it.kind, it.due_at.as_deref().and_then(parse_dt), t);
         let next = plan.next_remind_at.map(|n| n.max(t));
         db::reopen(&db, id, next).map_err(es)?;
+        plan::on_item_reopen(&db, id).map_err(es)?;
     }
     emit_changed(&app);
     Ok(())
@@ -480,6 +720,7 @@ fn delete_item(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
     {
         let db = st.db.lock().unwrap();
         db::delete(&db, id).map_err(es)?;
+        plan::on_item_deleted(&db, id).map_err(es)?;
     }
     emit_changed(&app);
     Ok(())
@@ -635,8 +876,9 @@ fn get_settings(st: State<AppState>) -> settings::Settings {
 #[tauri::command]
 fn save_settings(app: AppHandle, st: State<AppState>, mut s: settings::Settings) -> R<()> {
     let old = st.settings.lock().unwrap().clone();
-    // 分类在左边栏和设置里单独增删改，这里不覆盖
+    // 分类、周计划栏目在别处单独增删改，这里不覆盖
     s.categories = old.categories.clone();
+    s.plan_sections = old.plan_sections.clone();
     if s.hotkey != old.hotkey {
         if let Err(e) = register_hotkey(&app, &s.hotkey) {
             let _ = register_hotkey(&app, &old.hotkey);
@@ -827,6 +1069,21 @@ pub fn run() {
             list_models,
             preview_item,
             stats,
+            plan_week,
+            plan_add,
+            plan_edit,
+            plan_toggle,
+            plan_delete,
+            plan_restore,
+            plan_set_remind,
+            plan_clear_remind,
+            plan_prompts,
+            plan_prompt_act,
+            plan_section_add,
+            plan_section_rename,
+            plan_section_delete,
+            plan_section_move,
+            plan_section_count,
             rename_item,
             add_category,
             rename_category,
