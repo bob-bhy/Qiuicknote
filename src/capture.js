@@ -4,6 +4,7 @@ const inp = document.getElementById('inp');
 const hint = document.getElementById('hint');
 const pv = document.getElementById('preview-cap');
 const capBox = document.querySelector('.cap-box');
+const msgEl = document.getElementById('cap-msg');
 let busy = false;
 
 function setHint(text, cls = '') {
@@ -22,10 +23,34 @@ const ask = askPanel(document.getElementById('cap-panel'), {
   onResize: fitWindow,
 });
 
+// 话筒：说完转成文字填进输入框，看一眼再回车
+const mic = voiceButton(document.getElementById('mic'), {
+  onText: (text) => {
+    inp.value = (inp.value.trim() ? inp.value.trim() + ' ' : '') + text;
+    inp.focus();
+    updatePreview();
+    setHint('听到了，没问题就按回车', 'ok');
+  },
+  onState: (st, text) => {
+    document.body.classList.toggle('listening', st === 'rec');
+    showMsg(st === 'err' ? text : '');
+    if (st === 'rec' || st === 'busy') setHint(text, 'rec');
+    else if (st === 'idle') setHint('回车保存 · Esc 取消');
+    else setHint('Esc 取消');
+  },
+});
+
+// 比较长的提示（比如麦克风用不了）放在输入框下面，窗口跟着变高
+function showMsg(text) {
+  if (msgEl.textContent === text) return;
+  msgEl.textContent = text;
+  fitWindow();
+}
+
 function fitWindow() {
-  const open = !!ask.state;
+  const open = !!ask.state || !!msgEl.textContent;
   document.body.classList.toggle('has-panel', open);
-  if (open) {
+  if (ask.state) {
     const st = ask.state;
     if (st.loading) setHint('Esc 取消');
     else if (st.kind === 'edit') setHint(ask.canApply() ? '回车确认 · Esc 取消' : 'Esc 取消');
@@ -38,6 +63,7 @@ function fitWindow() {
 async function onOpen() {
   busy = false;
   ask.close();
+  showMsg('');
   setHint('回车保存 · Esc 取消');
   inp.focus();
   const pre = await invoke('capture_prefill');
@@ -50,8 +76,10 @@ async function onOpen() {
 }
 
 function hide() {
+  mic.cancel();
   inp.value = '';
   pv.innerHTML = '';
+  msgEl.textContent = '';
   invoke('hide_window', { label: 'capture' });
 }
 
@@ -64,7 +92,11 @@ async function updatePreview() {
   const html = kind === 'new' ? previewText(await invoke('preview_item', { raw: v, onDate: null })) : intentPreview(kind);
   if (inp.value.trim() === v) pv.innerHTML = html;
 }
-inp.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(updatePreview, 120); });
+inp.addEventListener('input', () => {
+  if (msgEl.textContent) showMsg('');
+  clearTimeout(timer);
+  timer = setTimeout(updatePreview, 120);
+});
 
 listen('capture-open', onOpen);
 
@@ -89,7 +121,15 @@ async function save(v) {
 }
 
 inp.addEventListener('keydown', async (e) => {
+  // 正在录音：回车结束、Esc 取消
+  if (mic.recording && (e.key === 'Enter' || e.key === 'Escape')) {
+    e.preventDefault();
+    if (e.key === 'Enter') mic.finish();
+    else mic.cancel();
+    return;
+  }
   if (e.key === 'Escape') { hide(); return; }
+  if (mic.busy && e.key === 'Enter') { e.preventDefault(); return; }
   // 中文输入法选字时按的回车不算保存
   if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
   e.preventDefault();
@@ -114,4 +154,5 @@ inp.addEventListener('keydown', async (e) => {
 // 点了面板里的按钮、勾选框以后，焦点回到输入框，回车、Esc 照样能用
 document.getElementById('cap-panel').addEventListener('click', () => setTimeout(() => inp.focus(), 0));
 
-window.addEventListener('blur', () => { if (!busy) hide(); });
+// 点到别处就收起；录音时不收（第一次用麦克风系统会弹窗问权限）
+window.addEventListener('blur', () => { if (!busy && !mic.active) hide(); });

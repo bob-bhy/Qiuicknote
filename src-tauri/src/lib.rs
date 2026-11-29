@@ -7,6 +7,7 @@ mod plan;
 mod settings;
 mod timeparse;
 mod update;
+mod voice;
 
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, Timelike};
 use rusqlite::Connection;
@@ -100,10 +101,19 @@ fn update_tray(app: &AppHandle) {
     }
 }
 
+/// 语音记一条要用麦克风：页面要用时直接允许（系统第一次还会问一次），其他权限按默认处理
+fn mic_only(_: tauri::Webview, kind: tauri::webview::PermissionKind) -> tauri::webview::PermissionResponse {
+    match kind {
+        tauri::webview::PermissionKind::Microphone => tauri::webview::PermissionResponse::Allow,
+        _ => tauri::webview::PermissionResponse::Default,
+    }
+}
+
 /// 三个窗口在状态准备好之后再创建：否则 Windows 上页面加载太快，
 /// 会在数据库还没打开时就调用后台命令而失败（第一版左栏空白就是这个原因）。
 fn create_windows(app: &AppHandle) -> tauri::Result<()> {
     WebviewWindowBuilder::new(app, "main", WebviewUrl::App("main.html".into()))
+        .on_permission_request(mic_only)
         .title("随手记")
         .inner_size(960.0, 680.0)
         .min_inner_size(720.0, 480.0)
@@ -111,6 +121,7 @@ fn create_windows(app: &AppHandle) -> tauri::Result<()> {
         .center()
         .build()?;
     WebviewWindowBuilder::new(app, "capture", WebviewUrl::App("capture.html".into()))
+        .on_permission_request(mic_only)
         .title("随手记一条")
         .inner_size(620.0, 96.0)
         .resizable(false)
@@ -692,6 +703,45 @@ fn size_capture(w: &tauri::WebviewWindow, h: f64) -> R<()> {
     let r = w.set_size(LogicalSize::new(620.0, h)).map_err(es);
     let _ = w.set_resizable(false);
     r
+}
+
+// ---------- 语音记一条 ----------
+
+/// 语音转文字用哪家（显示在界面上）；没有能用的就是 None
+#[tauri::command]
+fn voice_ready(st: State<AppState>) -> Option<String> {
+    let s = st.settings.lock().unwrap();
+    voice::targets(&s).first().map(|(k, _)| voice::name(k).to_string())
+}
+
+/// audio：16kHz 单声道 WAV 的 base64。转好的文字填回输入框，由用户看过再回车。
+#[tauri::command]
+async fn transcribe(app: AppHandle, audio: String) -> R<String> {
+    let (targets, codes) = {
+        let st = app.state::<AppState>();
+        let targets = voice::targets(&st.settings.lock().unwrap());
+        let db = st.db.lock().unwrap();
+        let items = db::recent(&db, now() - chrono::Duration::days(60)).unwrap_or_default();
+        // 最近常用的代号，帮语音模型认准字母
+        let mut count: Vec<(String, usize)> = Vec::new();
+        for it in &items {
+            for c in assist::codes_of(&it.title) {
+                match count.iter_mut().find(|(k, _)| *k == c) {
+                    Some(e) => e.1 += 1,
+                    None => count.push((c, 1)),
+                }
+            }
+        }
+        count.sort_by(|a, b| b.1.cmp(&a.1));
+        (targets, count.into_iter().take(12).map(|c| c.0).collect::<Vec<_>>())
+    };
+    voice::transcribe(&targets, &audio, &voice::hint(&codes)).await
+}
+
+/// 自测、演示时没有麦克风：界面用一段假的声音代替
+#[tauri::command]
+fn fake_mic() -> bool {
+    std::env::var("QUICKNOTE_FAKE_MIC").is_ok() || selftest_path().is_some()
 }
 
 // ---------- 给前端调用的命令 ----------
@@ -1492,6 +1542,9 @@ pub fn run() {
             edit_apply,
             ask_question,
             fit_capture,
+            voice_ready,
+            transcribe,
+            fake_mic,
             daily_brief,
             refresh_brief,
             brief_alert,

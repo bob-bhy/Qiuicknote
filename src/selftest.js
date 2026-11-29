@@ -376,6 +376,34 @@
     if (document.querySelector('#ask-box .ask-panel')) throw new Error('关不掉');
     return ans.textContent.slice(0, 40);
   });
+  // ---------- 语音记一条（自测时没有麦克风，用一段假的声音；CI 里没有 Key，测提示） ----------
+  await step('语音：录一段 → 16kHz WAV', async () => {
+    await Voice.start();
+    await sleep(700);
+    const b64 = Voice.stop();
+    const bin = atob(b64);
+    if (bin.slice(0, 4) !== 'RIFF' || bin.slice(8, 12) !== 'WAVE') throw new Error('不是 WAV');
+    const rate = bin.charCodeAt(24) | (bin.charCodeAt(25) << 8) | (bin.charCodeAt(26) << 16);
+    if (rate !== 16000) throw new Error('采样率不对：' + rate);
+    const secs = (bin.length - 44) / 32000;
+    if (secs < 0.5 || secs > 1.5) throw new Error('长度不对：' + secs);
+    return secs.toFixed(1) + ' 秒';
+  });
+  await step('语音：没设置能转文字的 AI 时提示', async () => {
+    const who = await invoke('voice_ready');
+    if (who) return '用 ' + who;
+    document.getElementById('mic').click();
+    await sleep(600);
+    const pv = document.getElementById('preview');
+    if (!pv.classList.contains('err') || !pv.textContent.includes('DeepSeek')) throw new Error('没有提示：' + pv.textContent);
+    let msg = '';
+    try { await invoke('transcribe', { audio: 'UklGRg==' }); } catch (e) { msg = String(e); }
+    if (!msg.includes('Key')) throw new Error('后台没有提示要填 Key：' + msg);
+    document.getElementById('quick').value = '';
+    pv.innerHTML = '';
+    pv.classList.remove('err');
+    return 'ok';
+  });
   await step('list rendered', async () => {
     const n = document.querySelectorAll('#list .item').length;
     if (!n) throw new Error('列表没显示');
