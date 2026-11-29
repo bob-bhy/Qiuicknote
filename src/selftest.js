@@ -582,11 +582,15 @@
     const it = await invoke('add_item', { raw: '明天下午3点 DR-AG 回访', onDate: null });
     document.querySelector('#side .nav[data-view="upcoming"]').click();
     await sleep(900);
-    const dragTo = async (el, target) => {
-      if (!el.isConnected || !target.isConnected) throw new Error('页面刚重画过，要拖的东西不在了');
+    // 传进来的是「怎么找」，页面随时可能重画，每次都现找
+    const dragTo = async (elOf, targetOf) => {
+      if (!elOf() || !targetOf()) throw new Error('要拖的东西或放下的地方不在页面上');
       // 窗口小的时候格子可能在下面看不到的地方，先滚过去
-      target.scrollIntoView({ block: 'center' });
+      targetOf().scrollIntoView({ block: 'center' });
       await sleep(250);
+      const el = elOf();
+      const target = targetOf();
+      if (!el || !target) throw new Error('页面刚重画过，要拖的东西不在了');
       const a = el.getBoundingClientRect();
       const b = target.getBoundingClientRect();
       const hit = document.elementFromPoint(b.left + 30, b.top + b.height / 2);
@@ -603,7 +607,7 @@
       await sleep(900);
     };
     const row = () => document.querySelector(`#list .item[data-id="${it.id}"] .title`);
-    await dragTo(row(), document.querySelector('#side .nav[data-view="later"]'));
+    await dragTo(row, () => document.querySelector('#side .nav[data-view="later"]'));
     let got = (await invoke('list_items', { view: 'later', category: null, query: null })).find((i) => i.id === it.id);
     if (!got) throw new Error('拖到稍后处理没生效');
     document.querySelector('#side .nav[data-view="calendar"]').click();
@@ -621,9 +625,15 @@
     const d2 = new Date(d.getTime() + 86400e3);
     const cell2 = document.querySelector(`.cal-day[data-date="${ymd(d2)}"]`);
     if (cell2) {
-      await dragTo(chipOf(), document.querySelector(`.cal-day[data-date="${ymd(d2)}"]`));
-      got = (await invoke('list_items', { view: 'all', category: null, query: null })).find((i) => i.id === it.id);
-      if (!got.due_at.startsWith(ymd(d2))) throw new Error('日历上拖到下一天没生效：' + got.due_at);
+      // 拖的过程中页面正好重画的话这一下会落空，再拖一次
+      let err = null;
+      for (let t = 0; t < 3; t++) {
+        try { await dragTo(chipOf, () => document.querySelector(`.cal-day[data-date="${ymd(d2)}"]`)); err = null; } catch (e) { err = e; }
+        got = (await invoke('list_items', { view: 'all', category: null, query: null })).find((i) => i.id === it.id);
+        if (got.due_at.startsWith(ymd(d2))) break;
+        await sleep(1000);
+      }
+      if (!got.due_at.startsWith(ymd(d2))) throw err || new Error('日历上拖到下一天没生效：' + got.due_at);
     }
     await invoke('delete_item', { id: it.id });
     return got.due_at;
