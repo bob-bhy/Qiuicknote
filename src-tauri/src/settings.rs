@@ -27,6 +27,17 @@ pub struct Settings {
     pub main_on_top: bool,
     /// 没写时间的待办：false 放进「稍后处理」不提醒（默认）；true 按今天 17:00 提醒
     pub no_time_today: bool,
+    /// 周计划的栏目（每周都用这一套）
+    pub plan_sections: Vec<String>,
+    /// 周一 9:00 提醒定本周计划
+    pub plan_monday: bool,
+    /// 周五 17:00 提醒回顾这一周
+    pub plan_friday: bool,
+}
+
+/// 默认的周计划栏目，照 Excel「本周工作台」
+pub fn default_plan_sections() -> Vec<String> {
+    ["重点跟进客户", "待付款客户", "待发货", "开发 & 激活"].iter().map(|s| s.to_string()).collect()
 }
 
 /// 各家都提供 OpenAI 兼容格式的接口。默认用各家最新一代里又快又便宜的模型（整理一句话足够），
@@ -59,6 +70,9 @@ impl Default for Settings {
             autostart: true,
             main_on_top: false,
             no_time_today: false,
+            plan_sections: default_plan_sections(),
+            plan_monday: true,
+            plan_friday: true,
         }
     }
 }
@@ -80,6 +94,9 @@ pub fn load(path: &Path) -> Settings {
     }
     if s.categories.is_empty() {
         s.categories = Settings::default().categories;
+    }
+    if s.plan_sections.is_empty() {
+        s.plan_sections = default_plan_sections();
     }
     if s.hotkey.trim().is_empty() {
         s.hotkey = Settings::default().hotkey;

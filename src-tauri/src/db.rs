@@ -63,8 +63,10 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
 }
 
 /// 建表并按版本升级旧数据库。
-fn init(conn: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn init(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SCHEMA)?;
+    // 0.4.0：周计划
+    conn.execute_batch(crate::plan::SCHEMA)?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version < 1 {
         // 0.2.0：置顶
@@ -82,6 +84,9 @@ fn init(conn: &Connection) -> rusqlite::Result<()> {
             conn.execute_batch("ALTER TABLE items ADD COLUMN title_edited INTEGER NOT NULL DEFAULT 0;")?;
         }
         conn.execute_batch("PRAGMA user_version = 2;")?;
+    }
+    if version < 3 {
+        conn.execute_batch("PRAGMA user_version = 3;")?;
     }
     Ok(())
 }
@@ -199,6 +204,9 @@ pub fn list(
 pub struct Counts {
     /// 今天已经完成的条数
     pub done_today: i64,
+    /// 本周计划：勾掉了几行、一共几行
+    pub plan_done: i64,
+    pub plan_total: i64,
     pub today: i64,
     pub overdue: i64,
     pub upcoming: i64,
@@ -217,7 +225,10 @@ pub fn counts(conn: &Connection, now: NaiveDateTime) -> rusqlite::Result<Counts>
     let categories = st
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
+    let (plan_done, plan_total) = crate::plan::counts(conn, &crate::plan::week_key(now.date()))?;
     Ok(Counts {
+        plan_done,
+        plan_total,
         done_today: one("SELECT COUNT(*) FROM items WHERE done = 1 AND done_at >= ?", vec![fmt_dt(day0)])?,
         today: one("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at < ?", vec![tomorrow])?,
         overdue: overdue_count(conn, now)?,

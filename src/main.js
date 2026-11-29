@@ -3,6 +3,7 @@ const { listen } = window.__TAURI__.event;
 
 const VIEWS = [
   ['today', '今天', 'sun'],
+  ['plan', '本周计划', 'target'],
   ['upcoming', '接下来', 'upcoming'],
   ['calendar', '日历', 'calendar'],
   ['later', '稍后处理', 'inbox'],
@@ -50,6 +51,7 @@ const state = {
   update: null, updating: false, updateMsg: '', hotkeyError: null,
   calMonth: null, calSel: null, models: {},
   stats: null, heatMode: 'created', justCleared: false, todayLeft: null,
+  planWeek: null, planData: null, planNew: null, planEdit: null, planRemind: null,
 };
 const $ = (id) => document.getElementById(id);
 const listEl = $('list');
@@ -151,7 +153,7 @@ async function renderSide() {
   const [c, s] = await Promise.all([invoke('counts'), invoke('stats', { start: heatStart() })]);
   state.counts = c;
   state.stats = s;
-  const num = { today: c.today, upcoming: c.upcoming, later: c.later };
+  const num = { today: c.today, upcoming: c.upcoming, later: c.later, plan: c.plan_total ? `${c.plan_done} / ${c.plan_total}` : 0 };
   const isActive = (k) => (state.view === k && !state.category && !state.query ? 'active' : '');
   let h = `<div class="brand"><div class="logo">${icon('check')}</div><span>随手记</span></div>`;
   for (const [k, label, ic] of VIEWS) {
@@ -192,6 +194,8 @@ function go(view, category = '') {
   state.query = '';
   state.editing = null;
   state.titleEdit = null;
+  state.planNew = state.planEdit = state.planRemind = null;
+  if (view === 'plan') state.planWeek = null;
   $('search').value = '';
   draft = null;
   draftProvider = null;
@@ -255,13 +259,18 @@ sideEl.addEventListener('focusout', (e) => {
 function renderHead() {
   let title;
   let sub = '';
+  let extra = '';
   if (state.query) { title = `搜索「${esc(state.query)}」`; }
   else if (state.category) { title = `<i class="dot" style="--c:${catColor(catIndex(state.category))}"></i>${esc(state.category)}`; sub = '这个分类下没完成的待办'; }
   else if (state.view === 'settings') { title = '设置'; }
   else if (state.view === 'calendar') { title = '日历'; }
   else if (state.view === 'review') { title = '回顾'; sub = '每天随手记一点，事情就不会漏'; }
+  else if (state.view === 'plan') {
+    const wk = state.planData && (state.planWeek ? state.planData.week === state.planWeek : state.planData.current) ? state.planData : null;
+    title = planTitle(wk);
+    ({ sub, extra } = planHeadExtra(wk));
+  }
   else { title = VIEW_NAMES[state.view]; sub = SUBTITLE[state.view] ? SUBTITLE[state.view]() : ''; }
-  let extra = '';
   if (state.view === 'calendar' && !state.query) {
     const m = state.calMonth || new Date();
     sub = `${m.getFullYear()} 年 ${m.getMonth() + 1} 月`;
@@ -272,7 +281,7 @@ function renderHead() {
   }
   if (state.view === 'today' && !state.query && !state.category && state.counts && state.todayLeft != null) extra = todayProgress(state.counts.done_today, state.todayLeft);
   headEl.innerHTML = `<h1>${title}</h1>${sub ? `<span class="sub">${sub}</span>` : ''}${extra}`;
-  $('composer').classList.toggle('hidden', ['settings', 'done', 'review'].includes(state.view) && !state.query);
+  $('composer').classList.toggle('hidden', ['settings', 'done', 'review', 'plan'].includes(state.view) && !state.query);
 }
 
 // 「今天」右上角：今天完成了几件、还剩几件
@@ -455,6 +464,7 @@ async function renderList() {
   if (state.view === 'settings') return renderSettings();
   if (state.view === 'calendar' && !state.query) return renderCalendar();
   if (state.view === 'review' && !state.query) return renderReview();
+  if (state.view === 'plan' && !state.query) return renderPlan();
   const view = state.query ? 'search' : state.view;
   const items = await invoke('list_items', { view, category: state.category || null, query: state.query || null });
   if (view === 'today' && !state.category) {
@@ -484,6 +494,9 @@ async function refresh() {
   renderOnTop();
   // 正在改的时候不刷新，免得输入的内容被冲掉
   if (state.editing !== null || state.titleEdit !== null) return;
+  // 周计划正在写的一行、正在设的提醒，也不刷新
+  const pin = listEl.querySelector('.plan-input');
+  if (state.view === 'plan' && (state.planRemind !== null || (pin && pin.value.trim()))) return;
   if (state.view === 'settings' && listEl.querySelector('.settings')) return;
   await renderList();
 }
@@ -504,6 +517,10 @@ document.querySelector('.page').addEventListener('click', async (e) => {
   if (act === 'cal-today') { state.calMonth = null; state.calSel = null; await renderCalendar(); return renderHead(); }
   if (act === 'cal-day') { state.calSel = btn.dataset.date; updatePreview(); return renderCalendar(); }
   if (act === 'heat-mode') { state.heatMode = btn.dataset.mode; return renderReview(); }
+  if (act.startsWith('plan-')) {
+    try { await planAction(act, btn); } catch (err) { toast(String(err), true); }
+    return;
+  }
   const itemEl = btn.closest('.item');
   if (!itemEl) return;
   const id = Number(itemEl.dataset.id);
@@ -674,7 +691,7 @@ $('search').addEventListener('input', (e) => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
     state.query = e.target.value.trim();
-    if (['settings', 'calendar', 'review'].includes(state.view)) state.view = 'all';
+    if (['settings', 'calendar', 'review', 'plan'].includes(state.view)) state.view = 'all';
     state.editing = null;
     state.titleEdit = null;
     refresh();
@@ -721,6 +738,7 @@ function renderSettings() {
   const opts = (sel) => PROVIDERS.map(([k, n]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${n}</option>`).join('');
   const fetched = state.models[draftProvider] || [];
   const cats = state.settings.categories;
+  const psecs = state.settings.plan_sections;
   const n = state.counts ? state.counts.categories : {};
   listEl.innerHTML = `<div class="settings">
     <section>
@@ -761,6 +779,22 @@ function renderSettings() {
       <div id="s-cat-msg" class="msg"></div>
     </section>
     <section>
+      <h3>${icon('target')}周计划</h3>
+      <p class="desc">每周一张，照你的「本周工作台」分成几栏。栏目改名后，以前几周的也跟着改；删除一栏只删这周和以后的，以前几周的翻回去还能看到。</p>
+      <div class="cat-list">${psecs.map((c, i) => `<div class="cat-row" data-psec="${esc(c)}">
+        <span class="psec-no">${i + 1}</span><input class="s-psec" data-old="${esc(c)}" value="${esc(c)}" maxlength="16" />
+        <button class="icon-btn xs" data-psec-move="-1" title="上移" ${i === 0 ? 'disabled' : ''}>${icon('up')}</button>
+        <button class="icon-btn xs" data-psec-move="1" title="下移" ${i === psecs.length - 1 ? 'disabled' : ''}>${icon('down')}</button>
+        <button class="icon-btn xs danger" data-psec-del title="删除" ${psecs.length <= 1 ? 'disabled' : ''}>${icon('trash')}</button></div>`).join('')}
+        <div class="cat-row"><span class="psec-no">${psecs.length + 1}</span><input id="s-psec-new" placeholder="新栏目名，回车添加" maxlength="16" /><button class="btn sm" id="s-psec-add">添加</button></div>
+      </div>
+      <div id="s-psec-msg" class="msg"></div>
+      <div class="row" style="margin-top:14px"><label>提醒</label><div class="checks">
+        <label class="switch-row"><input id="s-plan-mon" type="checkbox" ${draft.plan_monday ? 'checked' : ''} />周一 9:00 提醒我定本周计划（上周没做完的会自动带过来）</label>
+        <label class="switch-row"><input id="s-plan-fri" type="checkbox" ${draft.plan_friday ? 'checked' : ''} />周五 17:00 提醒我回顾这一周</label>
+      </div></div>
+    </section>
+    <section>
       <h3>${icon('settings')}快捷键与启动</h3>
       <div class="row"><label>记录快捷键</label><input id="s-hotkey" value="${esc(draft.hotkey)}" /></div>
       <p class="help" style="margin:-4px 0 10px 106px">例如 CommandOrControl+Shift+Space、Alt+Space。CommandOrControl 在 Mac 上是 ⌘，在 Windows 上是 Ctrl。</p>
@@ -794,11 +828,23 @@ function readDraft() {
   draft.hotkey = $('s-hotkey').value.trim();
   draft.autostart = $('s-auto').checked;
   draft.no_time_today = listEl.querySelector('[name=s-notime]:checked').value === 'today';
+  draft.plan_monday = $('s-plan-mon').checked;
+  draft.plan_friday = $('s-plan-fri').checked;
 }
 
 function setMsg(id, text, cls = '') {
   const m = $(id);
   if (m) { m.className = 'msg ' + cls; m.textContent = text; }
+}
+
+async function psecChanged(p) {
+  try {
+    state.settings.plan_sections = await p;
+    readDraft();
+    renderSettings();
+  } catch (err) {
+    setMsg('s-psec-msg', String(err), 'err');
+  }
 }
 
 async function catChanged(p) {
@@ -823,6 +869,20 @@ listEl.addEventListener('click', async (e) => {
     if (t.dataset.confirm) return catChanged(invoke('delete_category', { name: catRow.dataset.cat }));
     t.dataset.confirm = '1';
     t.outerHTML = `<button class="mini danger" data-cat-del data-confirm="1">确认删除</button>`;
+    return;
+  }
+  const psecRow = t.closest('.cat-row[data-psec]');
+  if (psecRow && t.dataset.psecMove) return psecChanged(invoke('plan_section_move', { name: psecRow.dataset.psec, delta: Number(t.dataset.psecMove) }));
+  if (psecRow && t.dataset.psecDel !== undefined) {
+    const name = psecRow.dataset.psec;
+    if (t.dataset.confirm) return psecChanged(invoke('plan_section_delete', { name }));
+    const cnt = await invoke('plan_section_count', { name });
+    t.outerHTML = `<button class="mini danger" data-psec-del data-confirm="1">${cnt ? `删除（这周的 ${cnt} 行一起删）` : '确认删除'}</button>`;
+    return;
+  }
+  if (t.id === 's-psec-add') {
+    const v = $('s-psec-new').value.trim();
+    if (v) return psecChanged(invoke('plan_section_add', { name: v }));
     return;
   }
   if (t.id === 's-cat-add') {
@@ -883,12 +943,17 @@ listEl.addEventListener('change', (e) => {
     const v = t.value.trim();
     if (v && v !== t.dataset.old) catChanged(invoke('rename_category', { old: t.dataset.old, new: v }));
     else t.value = t.dataset.old;
+  } else if (t.classList.contains('s-psec')) {
+    const v = t.value.trim();
+    if (v && v !== t.dataset.old) psecChanged(invoke('plan_section_rename', { old: t.dataset.old, new: v }));
+    else t.value = t.dataset.old;
   }
 });
 listEl.addEventListener('keydown', (e) => {
   if (state.view !== 'settings' || e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
   if (e.target.id === 's-cat-new' && e.target.value.trim()) catChanged(invoke('add_category', { name: e.target.value.trim() }));
-  else if (e.target.classList.contains('s-cat')) e.target.blur();
+  else if (e.target.id === 's-psec-new' && e.target.value.trim()) psecChanged(invoke('plan_section_add', { name: e.target.value.trim() }));
+  else if (e.target.classList.contains('s-cat') || e.target.classList.contains('s-psec')) e.target.blur();
 });
 
 // ---------- 回顾 ----------
@@ -1079,6 +1144,8 @@ async function init() {
   // 先挂上监听再显示，免得中间新记的待办没刷新出来
   await listen('items-changed', refresh);
   await listen('update-available', (e) => { state.update = e.payload; refresh(); });
+  // 提醒弹窗上点了「打开周计划」
+  await listen('open-view', (e) => go(e.payload));
   await refresh();
   setInterval(refresh, 60000);
   window.__qnReady = true;

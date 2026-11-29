@@ -17,16 +17,34 @@ function beep() {
   } catch (e) { /* 没有声音也没关系 */ }
 }
 
+// 周一「定本周计划」、周五「回顾这一周」
+function promptCard(p) {
+  if (p.kind === 'start') {
+    const sub = p.carried ? `上周还有 ${p.carried} 项没做完，已经带到本周` : p.total ? `已经写了 ${p.total} 项，再看一眼` : '花两分钟列一下这周的重点';
+    return `<div class="rem plan" data-kind="start">
+      <div class="t">新的一周，定一下本周计划</div>
+      <div class="w">${icon('target')}${esc(sub)}</div>
+      <div class="b"><button class="btn sm primary" data-pact="open">${icon('target')}打开周计划</button><button class="btn sm" data-pact="hour">1 小时后</button></div>
+    </div>`;
+  }
+  const left = p.total - p.done;
+  return `<div class="rem plan" data-kind="end">
+    <div class="t">这周快结束了，回顾一下</div>
+    <div class="w">${icon('checkCircle')}本周计划完成了 ${p.done} / ${p.total} 项${left ? `，还有 ${left} 项` : ''}</div>
+    <div class="b"><button class="btn sm primary" data-pact="open">看看</button><button class="btn sm" data-pact="ok">知道了</button></div>
+  </div>`;
+}
+
 async function refresh() {
-  const items = await invoke('alerting_items');
-  if (!items.length) {
+  const [items, prompts] = await Promise.all([invoke('alerting_items'), invoke('plan_prompts')]);
+  if (!items.length && !prompts.length) {
     collapsed = false;
     await invoke('hide_window', { label: 'reminder' });
     return;
   }
   if (collapsed) return;
-  document.getElementById('count').textContent = `${items.length} 件事到时间了`;
-  list.innerHTML = items.map((it) => {
+  document.getElementById('count').textContent = items.length ? `${items.length} 件事到时间了` : '周计划';
+  list.innerHTML = prompts.map(promptCard).join('') + items.map((it) => {
     const od = isOverdue(it);
     return `<div class="rem" data-id="${it.id}">
       <div class="t">${esc(it.title)}</div>
@@ -39,11 +57,16 @@ async function refresh() {
     </div>`;
   }).join('');
   // 隐藏的窗口里量不准高度，按条数估算（标题超过一行的多留一行）
-  const h = 52 + items.reduce((sum, it) => sum + (it.title.length > 18 ? 122 : 100), 0);
+  const h = 52 + prompts.length * 100 + items.reduce((sum, it) => sum + (it.title.length > 18 ? 122 : 100), 0);
   invoke('fit_reminder', { height: h });
 }
 
 list.addEventListener('click', async (e) => {
+  const pb = e.target.closest('button[data-pact]');
+  if (pb) {
+    await invoke('plan_prompt_act', { kind: pb.closest('.rem').dataset.kind, act: pb.dataset.pact });
+    return;
+  }
   const btn = e.target.closest('button[data-act]');
   if (!btn) return;
   const id = Number(btn.closest('.rem').dataset.id);
