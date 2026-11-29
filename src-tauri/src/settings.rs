@@ -25,19 +25,25 @@ pub struct Settings {
     pub autostart: bool,
     /// 主窗口固定在最前面
     pub main_on_top: bool,
+    /// 没写时间的待办：false 放进「稍后处理」不提醒（默认）；true 按今天 17:00 提醒
+    pub no_time_today: bool,
 }
 
-/// 各家都提供 OpenAI 兼容格式的接口。模型名可以在设置里改。
+/// 各家都提供 OpenAI 兼容格式的接口。默认用各家最新一代里又快又便宜的模型（整理一句话足够），
+/// 设置里可以换成旗舰模型，或者点「获取模型列表」从服务商那里选。（2026-11 更新）
 pub fn presets() -> BTreeMap<String, ProviderCfg> {
     let p = |url: &str, model: &str| ProviderCfg { base_url: url.into(), model: model.into(), api_key: String::new() };
     BTreeMap::from([
-        ("deepseek".into(), p("https://api.deepseek.com/v1", "deepseek-chat")),
-        ("qwen".into(), p("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus")),
-        ("glm".into(), p("https://open.bigmodel.cn/api/paas/v4", "glm-4-flash")),
-        ("openai".into(), p("https://api.openai.com/v1", "gpt-4o-mini")),
-        ("gemini".into(), p("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.0-flash")),
+        ("deepseek".into(), p("https://api.deepseek.com/v1", "deepseek-flash")),
+        ("qwen".into(), p("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3.8-flash")),
+        ("glm".into(), p("https://open.bigmodel.cn/api/paas/v4", "glm-5.3-flash")),
+        ("openai".into(), p("https://api.openai.com/v1", "gpt-6.2-sol")),
+        ("gemini".into(), p("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-hydrogen")),
     ])
 }
+
+/// 以前版本的默认模型（有的已经下线）。用户没改过的，升级时换成新的默认。
+const OLD_DEFAULTS: [&str; 5] = ["deepseek-chat", "qwen-plus", "glm-4-flash", "gpt-4o-mini", "gemini-2.0-flash"];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -52,6 +58,7 @@ impl Default for Settings {
             hotkey: "CommandOrControl+Shift+Space".into(),
             autostart: true,
             main_on_top: false,
+            no_time_today: false,
         }
     }
 }
@@ -61,9 +68,15 @@ pub fn load(path: &Path) -> Settings {
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    // 新版本加了服务商时补上预设
+    // 新版本加了服务商时补上预设；还在用旧默认模型的换成新的
     for (k, v) in presets() {
-        s.providers.entry(k).or_insert(v);
+        let cfg = s.providers.entry(k).or_insert_with(|| v.clone());
+        if cfg.model.trim().is_empty() || OLD_DEFAULTS.contains(&cfg.model.trim()) {
+            cfg.model = v.model.clone();
+        }
+        if cfg.base_url.trim().is_empty() {
+            cfg.base_url = v.base_url.clone();
+        }
     }
     if s.categories.is_empty() {
         s.categories = Settings::default().categories;
@@ -77,4 +90,34 @@ pub fn load(path: &Path) -> Settings {
 pub fn save(path: &Path, s: &Settings) -> Result<(), String> {
     let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
     std::fs::write(path, text).map_err(|e| format!("保存设置失败：{e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_default_models_are_upgraded() {
+        let dir = std::env::temp_dir().join(format!("qn-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"provider":"deepseek","providers":{
+                "deepseek":{"base_url":"https://api.deepseek.com/v1","model":"deepseek-chat","api_key":"k"},
+                "openai":{"base_url":"https://api.openai.com/v1","model":"my-custom-model","api_key":""}
+            },"categories":["客户订单"]}"#,
+        )
+        .unwrap();
+        let s = load(&path);
+        assert_eq!(s.providers["deepseek"].model, "deepseek-flash");
+        assert_eq!(s.providers["deepseek"].api_key, "k");
+        // 用户自己填的模型不动
+        assert_eq!(s.providers["openai"].model, "my-custom-model");
+        // 新加的服务商补上
+        assert_eq!(s.providers["gemini"].model, "gemini-4-hydrogen");
+        // 老设置文件没有这一项：默认放进稍后处理
+        assert!(!s.no_time_today);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

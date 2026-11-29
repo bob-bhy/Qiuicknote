@@ -394,11 +394,17 @@ pub fn first_deadline_reminder(due: NaiveDateTime, now: NaiveDateTime) -> NaiveD
         .unwrap_or(now)
 }
 
-/// 根据识别结果排出截止时间和第一次提醒时间。
+/// 根据识别结果排出截止时间和第一次提醒时间。没说时间的按今天 17:00 提醒。
+#[cfg(test)]
 pub fn plan(p: &Parsed, now: NaiveDateTime) -> Plan {
+    plan_with(p, now, true)
+}
+
+/// no_time_today：没说时间的待办是否按今天 17:00 提醒；false 就放进「稍后处理」不提醒。
+pub fn plan_with(p: &Parsed, now: NaiveDateTime, no_time_today: bool) -> Plan {
     let today = now.date();
     if p.date.is_none() && p.time.is_none() {
-        if p.idea {
+        if p.idea || !no_time_today {
             return Plan { kind: Kind::None, due_at: None, next_remind_at: None, defaulted: false };
         }
         // 没说时间但要去做：今天 17:00，已过 17:00 就明天 9:00
@@ -618,5 +624,21 @@ mod tests {
     #[test]
     fn snoozes() {
         assert_eq!(snooze_hour(dt("2026-11-30 19:30")), dt("2026-11-30 20:30"));
+    }
+
+    #[test]
+    fn no_time_goes_to_later_by_default_setting() {
+        let now = dt("2026-11-29 17:39");
+        let p = plan_with(&parse("提醒我 L-SLA-261126-FT 得发货了", now), now, false);
+        assert_eq!(p.kind, Kind::None);
+        assert_eq!(p.due_at, None);
+        assert!(!p.defaulted);
+        // 说了时间的照常提醒
+        let p = plan_with(&parse("AE-HPC 下周三提醒我跟进一下", now), now, false);
+        assert_eq!(p.kind, Kind::Remind);
+        assert_eq!(p.due_at, Some(dt("2026-12-02 09:00")));
+        // 设置成按今天 17:00：已过 17:00 就是明天 9:00
+        let p = plan_with(&parse("提醒我 L-SLA-261126-FT 得发货了", now), now, true);
+        assert_eq!(p.due_at, Some(dt("2026-11-30 09:00")));
     }
 }

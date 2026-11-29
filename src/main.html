@@ -5,16 +5,32 @@
   <title>随手记</title>
   <link rel="stylesheet" href="style.css" />
 </head>
-<body>
+<body class="main">
   <div class="layout">
     <nav class="side" id="side"></nav>
     <main class="content">
-      <div class="topbar">
-        <input id="quick" autocomplete="off" placeholder="记一条，回车保存（任何地方按快捷键也能记）" />
-        <input id="search" autocomplete="off" placeholder="搜索标题、单号" />
-        <button id="ontop" title="让这个窗口一直显示在其他窗口上面">📌 固定在最前</button>
+      <header class="toolbar">
+        <label class="search">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+          <input id="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、单号" />
+        </label>
+        <button id="ontop" class="icon-btn" title="让这个窗口一直显示在其他窗口上面"></button>
+      </header>
+      <div class="scroll" id="scroll">
+        <div class="page">
+          <div id="head" class="head"></div>
+          <div id="composer" class="composer">
+            <div class="composer-box">
+              <svg class="ic plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              <input id="quick" autocomplete="off" spellcheck="false" placeholder="记一条，比如：下周三给 GB-LC 报价" />
+              <span class="kbd">回车保存</span>
+            </div>
+            <div id="preview" class="preview"></div>
+          </div>
+          <div id="list" class="list"></div>
+        </div>
       </div>
-      <div class="list" id="list"></div>
+      <div id="toast" class="toast hidden"></div>
     </main>
   </div>
   <script src="util.js"></script>

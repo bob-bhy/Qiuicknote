@@ -203,7 +203,7 @@ async fn run_ai(app: AppHandle, id: i64) {
         match ai::organize(cfg, &raw, t, &s.categories, &hint, &examples).await {
             Ok(out) => {
                 let (parsed, confident) = ai::to_parsed(&out);
-                let plan = timeparse::plan(&parsed, t);
+                let plan = timeparse::plan_with(&parsed, t, s.no_time_today);
                 let category = if s.categories.contains(&out.category) { out.category.clone() } else { String::new() };
                 let title = match out.title.trim() {
                     "" => raw.chars().take(40).collect(),
@@ -266,7 +266,8 @@ async fn add_item(app: AppHandle, raw: String, on_date: Option<String>) -> R<db:
             raw = format!("{}月{}日 {raw}", d.month(), d.day());
         }
     }
-    let plan = timeparse::plan(&timeparse::parse(&raw, t), t);
+    let no_time_today = app.state::<AppState>().settings.lock().unwrap().no_time_today;
+    let plan = timeparse::plan_with(&timeparse::parse(&raw, t), t, no_time_today);
     let title: String = raw.chars().take(40).collect();
     let item = {
         let st = app.state::<AppState>();
@@ -285,17 +286,144 @@ fn list_items(st: State<AppState>, view: String, category: Option<String>, query
     db::list(&db, &view, category.as_deref(), query.as_deref(), now()).map_err(es)
 }
 
+#[tauri::command]
+fn counts(st: State<AppState>) -> R<db::Counts> {
+    let db = st.db.lock().unwrap();
+    db::counts(&db, now()).map_err(es)
+}
+
+/// 「回顾」页和左边栏热力图的统计。start：热力图从哪天开始（YYYY-MM-DD）。
+#[tauri::command]
+fn stats(st: State<AppState>, start: String) -> R<db::Stats> {
+    let start = NaiveDate::parse_from_str(&start, "%Y-%m-%d").map_err(es)?;
+    let db = st.db.lock().unwrap();
+    db::stats(&db, start, now()).map_err(es)
+}
+
+/// 输入时预览：这句话会被排到什么时候（本地规则，AI 整理后可能再调整）。
 #[derive(Serialize)]
-struct Counts {
-    today: i64,
-    overdue: i64,
+struct Preview {
+    kind: Kind,
+    due_at: Option<String>,
 }
 
 #[tauri::command]
-fn counts(st: State<AppState>) -> R<Counts> {
-    let db = st.db.lock().unwrap();
-    let (today, overdue) = db::counts(&db, now()).map_err(es)?;
-    Ok(Counts { today, overdue })
+fn preview_item(st: State<AppState>, raw: String, on_date: Option<String>) -> Preview {
+    let t = now();
+    let mut raw = raw.trim().to_string();
+    if let Some(d) = on_date.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) {
+        if timeparse::parse(&raw, t).date.is_none() {
+            raw = format!("{}月{}日 {raw}", d.month(), d.day());
+        }
+    }
+    let no_time_today = st.settings.lock().unwrap().no_time_today;
+    let plan = timeparse::plan_with(&timeparse::parse(&raw, t), t, no_time_today);
+    Preview { kind: plan.kind, due_at: plan.due_at.map(timeparse::fmt_dt) }
+}
+
+/// 点标题直接改标题。
+#[tauri::command]
+fn rename_item(app: AppHandle, st: State<AppState>, id: i64, title: String) -> R<()> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("标题不能是空的".into());
+    }
+    {
+        let db = st.db.lock().unwrap();
+        db::set_title(&db, id, title, now()).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(())
+}
+
+// ---------- 分类 ----------
+
+fn save_categories(app: &AppHandle, f: impl FnOnce(&mut Vec<String>) -> R<()>) -> R<Vec<String>> {
+    let st = app.state::<AppState>();
+    let mut s = st.settings.lock().unwrap();
+    let mut cats = s.categories.clone();
+    f(&mut cats)?;
+    s.categories = cats.clone();
+    settings::save(&st.settings_path, &s)?;
+    Ok(cats)
+}
+
+fn clean_cat(name: &str) -> R<String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err("分类名不能是空的".into());
+    }
+    if n.chars().count() > 12 {
+        return Err("分类名最多 12 个字".into());
+    }
+    Ok(n.to_string())
+}
+
+#[tauri::command]
+fn add_category(app: AppHandle, name: String) -> R<Vec<String>> {
+    let name = clean_cat(&name)?;
+    let cats = save_categories(&app, |c| {
+        if c.contains(&name) {
+            return Err(format!("已经有「{name}」这个分类了"));
+        }
+        c.push(name.clone());
+        Ok(())
+    })?;
+    emit_changed(&app);
+    Ok(cats)
+}
+
+#[tauri::command]
+fn rename_category(app: AppHandle, old: String, new: String) -> R<Vec<String>> {
+    let new = clean_cat(&new)?;
+    let cats = save_categories(&app, |c| {
+        if old == new {
+            return Ok(());
+        }
+        if c.contains(&new) {
+            return Err(format!("已经有「{new}」这个分类了"));
+        }
+        let i = c.iter().position(|x| *x == old).ok_or("找不到这个分类")?;
+        c[i] = new.clone();
+        Ok(())
+    })?;
+    {
+        let st = app.state::<AppState>();
+        let db = st.db.lock().unwrap();
+        db::rename_category(&db, &old, &new).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(cats)
+}
+
+#[tauri::command]
+fn delete_category(app: AppHandle, name: String) -> R<Vec<String>> {
+    let cats = save_categories(&app, |c| {
+        c.retain(|x| *x != name);
+        Ok(())
+    })?;
+    {
+        let st = app.state::<AppState>();
+        let db = st.db.lock().unwrap();
+        db::clear_category(&db, &name).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(cats)
+}
+
+/// 调整分类顺序：delta = -1 上移，1 下移。
+#[tauri::command]
+fn move_category(app: AppHandle, name: String, delta: i32) -> R<Vec<String>> {
+    let cats = save_categories(&app, |c| {
+        let i = c.iter().position(|x| *x == name).ok_or("找不到这个分类")?;
+        let j = i as i32 + delta;
+        if j >= 0 && (j as usize) < c.len() {
+            c.swap(i, j as usize);
+        }
+        Ok(())
+    })?;
+    emit_changed(&app);
+    Ok(cats)
 }
 
 #[tauri::command]
@@ -505,8 +633,10 @@ fn get_settings(st: State<AppState>) -> settings::Settings {
 }
 
 #[tauri::command]
-fn save_settings(app: AppHandle, st: State<AppState>, s: settings::Settings) -> R<()> {
+fn save_settings(app: AppHandle, st: State<AppState>, mut s: settings::Settings) -> R<()> {
     let old = st.settings.lock().unwrap().clone();
+    // 分类在左边栏和设置里单独增删改，这里不覆盖
+    s.categories = old.categories.clone();
     if s.hotkey != old.hotkey {
         if let Err(e) = register_hotkey(&app, &s.hotkey) {
             let _ = register_hotkey(&app, &old.hotkey);
@@ -527,6 +657,12 @@ fn save_settings(app: AppHandle, st: State<AppState>, s: settings::Settings) -> 
     Ok(())
 }
 
+/// 从服务商那里取可用的模型列表（OpenAI 兼容的 GET /models）。
+#[tauri::command]
+async fn list_models(cfg: settings::ProviderCfg) -> R<Vec<String>> {
+    ai::list_models(&cfg).await
+}
+
 /// 用一条例句试一下 AI 设置是否能用。
 #[tauri::command]
 async fn test_ai(app: AppHandle, cfg: settings::ProviderCfg) -> R<String> {
@@ -539,7 +675,8 @@ async fn test_ai(app: AppHandle, cfg: settings::ProviderCfg) -> R<String> {
     let hint = timeparse::describe(&timeparse::parse(raw, t));
     let out = ai::organize(&cfg, raw, t, &cats, &hint, &[]).await?;
     let (p, _) = ai::to_parsed(&out);
-    let plan = timeparse::plan(&p, t);
+    let no_time_today = app.state::<AppState>().settings.lock().unwrap().no_time_today;
+    let plan = timeparse::plan_with(&p, t, no_time_today);
     let when = plan.due_at.map(|d| d.format("%m月%d日 %H:%M").to_string()).unwrap_or_else(|| "不提醒".into());
     Ok(format!("可以用。例句「{raw}」→ 标题「{}」，{when}，分类「{}」", out.title, out.category))
 }
@@ -598,7 +735,11 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
+            // 自检每次用一个全新的空目录：结果不受上一次自检留下的数据影响，也不会碰到真实数据
+            let dir = match selftest_path() {
+                Some(_) => std::env::temp_dir().join(format!("quicknote-selftest-{}", std::process::id())),
+                None => app.path().app_data_dir()?,
+            };
             std::fs::create_dir_all(&dir)?;
             let conn = db::open(&dir.join("quicknote.db"))?;
             let settings_path = dir.join("settings.json");
@@ -683,6 +824,14 @@ pub fn run() {
             get_settings,
             save_settings,
             test_ai,
+            list_models,
+            preview_item,
+            stats,
+            rename_item,
+            add_category,
+            rename_category,
+            delete_category,
+            move_category,
             toggle_pin,
             list_range,
             set_main_on_top,
