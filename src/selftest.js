@@ -583,10 +583,15 @@
     document.querySelector('#side .nav[data-view="upcoming"]').click();
     await sleep(900);
     const dragTo = async (el, target) => {
+      if (!el.isConnected || !target.isConnected) throw new Error('页面刚重画过，要拖的东西不在了');
+      // 窗口小的时候格子可能在下面看不到的地方，先滚过去
+      target.scrollIntoView({ block: 'center' });
+      await sleep(250);
       const a = el.getBoundingClientRect();
       const b = target.getBoundingClientRect();
+      const hit = document.elementFromPoint(b.left + 30, b.top + b.height / 2);
+      if (!hit || !target.contains(hit)) throw new Error(`放下的位置被挡住了：${hit ? hit.className : '窗口外'}（${Math.round(b.left)},${Math.round(b.top)} / ${innerWidth}×${innerHeight}）`);
       const opt = (x, y) => ({ bubbles: true, clientX: x, clientY: y, button: 0, pointerType: 'mouse' });
-      if (!el.isConnected || !target.isConnected) throw new Error('页面刚重画过，要拖的东西不在了');
       el.dispatchEvent(new PointerEvent('pointerdown', opt(a.left + Math.min(60, a.width / 2), a.top + Math.min(14, a.height / 2))));
       for (let i = 1; i <= 6; i++) {
         const x0 = a.left + Math.min(60, a.width / 2);
