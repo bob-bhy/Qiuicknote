@@ -1,52 +1,14 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "QuickNote",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "com.bobbhy.quicknote",
   "build": {
     "frontendDist": "../src"
   },
   "app": {
     "withGlobalTauri": true,
-    "windows": [
-      {
-        "label": "main",
-        "title": "随手记",
-        "url": "main.html",
-        "width": 960,
-        "height": 680,
-        "minWidth": 720,
-        "minHeight": 480,
-        "visible": false,
-        "center": true
-      },
-      {
-        "label": "capture",
-        "title": "随手记一条",
-        "url": "capture.html",
-        "width": 620,
-        "height": 96,
-        "resizable": false,
-        "decorations": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "visible": false,
-        "center": true
-      },
-      {
-        "label": "reminder",
-        "title": "随手记提醒",
-        "url": "reminder.html",
-        "width": 380,
-        "height": 140,
-        "resizable": true,
-        "decorations": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "visible": false,
-        "focus": false
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }
@@ -61,5 +23,16 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNDMjM0RkRGNDhDRkEwOEYKUldTUG9NOUkzMDhqUExWSlE3b3ZvdW1EaWxyT1Vxdng4VmE5RzZmWWpDYUtmbzkrbjlzaDlWY3UK",
+      "endpoints": [
+        "https://github.com/bob-bhy/Qiuicknote/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

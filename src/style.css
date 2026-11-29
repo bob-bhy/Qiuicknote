@@ -96,3 +96,27 @@ body.reminder { background: var(--panel); overflow: hidden; }
 .rem .b { display: flex; gap: 6px; }
 
 .errbar { position: fixed; top: 0; left: 0; right: 0; z-index: 99; background: var(--danger); color: #fff; padding: 6px 12px; font-size: 12px; }
+
+.banner.info { background: var(--accent-soft); }
+.card .pin { margin-right: 4px; }
+#ontop { white-space: nowrap; }
+#ontop.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* 日历 */
+.cal-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.cal-head h2 { margin: 0; min-width: 120px; text-align: center; }
+.cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-bottom: 10px; }
+.cal-wd { font-size: 12px; color: var(--muted); text-align: center; padding: 2px 0; }
+.cal-day { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; min-height: 84px; padding: 4px 5px;
+  cursor: pointer; overflow: hidden; }
+.cal-day:hover { border-color: var(--accent); }
+.cal-day.other { opacity: .45; }
+.cal-day.today .num { background: var(--accent); color: #fff; border-radius: 10px; padding: 0 6px; display: inline-block; }
+.cal-day.sel { border: 2px solid var(--accent); padding: 3px 4px; }
+.cal-day .num { font-size: 12px; margin-bottom: 2px; }
+.chip { font-size: 11px; line-height: 16px; border-radius: 3px; padding: 0 4px; margin-top: 2px; background: var(--accent-soft);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chip.overdue { background: var(--danger-soft); color: var(--danger); }
+.chip.review { background: var(--warn-soft); }
+.chip.done { text-decoration: line-through; color: var(--muted); background: var(--bg); }
+.cal-day .more { font-size: 11px; color: var(--muted); margin-top: 2px; }

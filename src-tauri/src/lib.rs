@@ -4,7 +4,7 @@ mod db;
 mod settings;
 mod timeparse;
 
-use chrono::{Local, NaiveDateTime, Timelike};
+use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, Timelike};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -12,9 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WindowEvent};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_updater::UpdaterExt;
 use timeparse::{parse_dt, Kind};
 
 pub struct AppState {
@@ -22,6 +23,14 @@ pub struct AppState {
     settings: Mutex<settings::Settings>,
     settings_path: PathBuf,
     clip: Arc<Mutex<clip::ClipState>>,
+    update: Mutex<Option<UpdateInfo>>,
+    hotkey_error: Mutex<Option<String>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateInfo {
+    version: String,
+    notes: String,
 }
 
 type R<T> = Result<T, String>;
@@ -32,6 +41,10 @@ fn es<E: std::fmt::Display>(e: E) -> String {
 
 fn now() -> NaiveDateTime {
     Local::now().naive_local().with_nanosecond(0).unwrap()
+}
+
+async fn tokio_sleep(secs: u64) {
+    tokio::time::sleep(Duration::from_secs(secs)).await;
 }
 
 // ---------- 窗口 ----------
@@ -79,6 +92,38 @@ fn update_tray(app: &AppHandle) {
         #[cfg(target_os = "macos")]
         let _ = tray.set_title(if n > 0 { Some(n.to_string()) } else { None });
     }
+}
+
+/// 三个窗口在状态准备好之后再创建：否则 Windows 上页面加载太快，
+/// 会在数据库还没打开时就调用后台命令而失败（第一版左栏空白就是这个原因）。
+fn create_windows(app: &AppHandle) -> tauri::Result<()> {
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::App("main.html".into()))
+        .title("随手记")
+        .inner_size(960.0, 680.0)
+        .min_inner_size(720.0, 480.0)
+        .visible(false)
+        .center()
+        .build()?;
+    WebviewWindowBuilder::new(app, "capture", WebviewUrl::App("capture.html".into()))
+        .title("随手记一条")
+        .inner_size(620.0, 96.0)
+        .resizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .center()
+        .build()?;
+    WebviewWindowBuilder::new(app, "reminder", WebviewUrl::App("reminder.html".into()))
+        .title("随手记提醒")
+        .inner_size(380.0, 140.0)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .focused(false)
+        .build()?;
+    Ok(())
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -207,13 +252,19 @@ fn tick(app: &AppHandle) {
 
 // ---------- 给前端调用的命令 ----------
 
+/// on_date：在日历上选中某天时记的，原话没说日期就记在那天（YYYY-MM-DD）。
 #[tauri::command]
-async fn add_item(app: AppHandle, raw: String) -> R<db::Item> {
-    let raw = raw.trim().to_string();
+async fn add_item(app: AppHandle, raw: String, on_date: Option<String>) -> R<db::Item> {
+    let mut raw = raw.trim().to_string();
     if raw.is_empty() {
         return Err("内容是空的".into());
     }
     let t = now();
+    if let Some(d) = on_date.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) {
+        if timeparse::parse(&raw, t).date.is_none() {
+            raw = format!("{}月{}日 {raw}", d.month(), d.day());
+        }
+    }
     let plan = timeparse::plan(&timeparse::parse(&raw, t), t);
     let title: String = raw.chars().take(40).collect();
     let item = {
@@ -309,10 +360,13 @@ fn delete_item(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
 #[tauri::command]
 fn snooze_item(app: AppHandle, st: State<AppState>, id: i64, mode: String) -> R<()> {
     let t = now();
-    let next = if mode == "hour" { timeparse::snooze_hour(t) } else { timeparse::snooze_tomorrow(t) };
     {
         let db = st.db.lock().unwrap();
-        db::snooze(&db, id, next).map_err(es)?;
+        if mode == "hour" {
+            db::snooze(&db, id, timeparse::snooze_hour(t)).map_err(es)?;
+        } else {
+            db::postpone_to_tomorrow(&db, id, t).map_err(es)?;
+        }
     }
     emit_changed(&app);
     Ok(())
@@ -356,6 +410,87 @@ fn fit_reminder(app: AppHandle, height: f64) -> R<()> {
 }
 
 #[tauri::command]
+async fn toggle_pin(app: AppHandle, id: i64) -> R<bool> {
+    let pinned = {
+        let st = app.state::<AppState>();
+        let db = st.db.lock().unwrap();
+        let it = db::get(&db, id).map_err(es)?.ok_or("找不到这条待办")?;
+        db::set_pinned(&db, id, !it.pinned).map_err(es)?;
+        !it.pinned
+    };
+    emit_changed(&app);
+    Ok(pinned)
+}
+
+#[tauri::command]
+async fn list_range(app: AppHandle, start: String, end: String) -> R<Vec<db::Item>> {
+    let st = app.state::<AppState>();
+    let db = st.db.lock().unwrap();
+    db::range(&db, &start, &end).map_err(es)
+}
+
+/// 主窗口固定在最前面（会记住）。
+#[tauri::command]
+async fn set_main_on_top(app: AppHandle, on: bool) -> R<()> {
+    if let Some(w) = app.get_webview_window("main") {
+        w.set_always_on_top(on).map_err(es)?;
+    }
+    let st = app.state::<AppState>();
+    let mut s = st.settings.lock().unwrap();
+    s.main_on_top = on;
+    settings::save(&st.settings_path, &s)
+}
+
+#[tauri::command]
+async fn hotkey_error(app: AppHandle) -> Option<String> {
+    app.state::<AppState>().hotkey_error.lock().unwrap().clone()
+}
+
+#[tauri::command]
+async fn app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+async fn find_update(app: &AppHandle) -> R<Option<UpdateInfo>> {
+    let up = app
+        .updater()
+        .map_err(es)?
+        .check()
+        .await
+        .map_err(|e| format!("检查更新失败：{e}"))?;
+    let info = up.map(|u| UpdateInfo { version: u.version.clone(), notes: u.body.clone().unwrap_or_default() });
+    *app.state::<AppState>().update.lock().unwrap() = info.clone();
+    Ok(info)
+}
+
+#[tauri::command]
+async fn check_update(app: AppHandle) -> R<Option<UpdateInfo>> {
+    find_update(&app).await
+}
+
+/// 后台已经发现的新版本（主窗口打开时用来显示提示条）。
+#[tauri::command]
+async fn pending_update(app: AppHandle) -> Option<UpdateInfo> {
+    app.state::<AppState>().update.lock().unwrap().clone()
+}
+
+/// 下载并安装新版本，装好后自动重启。
+#[tauri::command]
+async fn install_update(app: AppHandle) -> R<()> {
+    let up = app
+        .updater()
+        .map_err(es)?
+        .check()
+        .await
+        .map_err(|e| format!("检查更新失败：{e}"))?
+        .ok_or("已经是最新版本")?;
+    up.download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| format!("更新失败：{e}"))?;
+    app.restart();
+}
+
+#[tauri::command]
 fn capture_prefill(st: State<AppState>) -> Option<String> {
     clip::take_fresh(&st.clip)
 }
@@ -373,6 +508,7 @@ fn save_settings(app: AppHandle, st: State<AppState>, s: settings::Settings) -> 
             let _ = register_hotkey(&app, &old.hotkey);
             return Err(format!("快捷键 {} 设置失败（可能被别的软件占用）：{e}", s.hotkey));
         }
+        *st.hotkey_error.lock().unwrap() = None;
     }
     if s.autostart != old.autostart {
         let al = app.autolaunch();
@@ -447,6 +583,7 @@ pub fn run() {
     start_selftest_watchdog();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -468,22 +605,45 @@ pub fn run() {
             }
             let clip_state = Arc::new(Mutex::new(clip::ClipState::default()));
             clip::start(clip_state.clone());
-            let (hotkey, autostart) = (s.hotkey.clone(), s.autostart);
+            let (hotkey, autostart, on_top) = (s.hotkey.clone(), s.autostart, s.main_on_top);
             app.manage(AppState {
                 db: Mutex::new(conn),
                 settings: Mutex::new(s),
                 settings_path,
                 clip: clip_state,
+                update: Mutex::new(None),
+                hotkey_error: Mutex::new(None),
             });
 
             let handle = app.handle().clone();
             if let Err(e) = register_hotkey(&handle, &hotkey) {
                 eprintln!("快捷键注册失败：{e}");
+                *handle.state::<AppState>().hotkey_error.lock().unwrap() =
+                    Some(format!("快捷键 {hotkey} 没能启用，可能被别的软件占用了。请到设置里换一个。"));
             }
             if autostart {
                 let _ = app.autolaunch().enable();
             }
+            create_windows(&handle)?;
             build_tray(&handle)?;
+            if on_top {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.set_always_on_top(true);
+                }
+            }
+            // 启动 20 秒后检查一次更新，之后每 6 小时检查一次
+            if selftest_path().is_none() {
+                let h = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio_sleep(20).await;
+                    loop {
+                        if let Ok(Some(info)) = find_update(&h).await {
+                            let _ = h.emit("update-available", info);
+                        }
+                        tokio_sleep(6 * 3600).await;
+                    }
+                });
+            }
             if !std::env::args().any(|a| a == "--hidden") {
                 show_main(&handle);
             }
@@ -519,6 +679,14 @@ pub fn run() {
             get_settings,
             save_settings,
             test_ai,
+            toggle_pin,
+            list_range,
+            set_main_on_top,
+            app_version,
+            hotkey_error,
+            check_update,
+            pending_update,
+            install_update,
             selftest_mode,
             ping_async,
             ping_sync,

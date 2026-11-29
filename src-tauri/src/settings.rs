@@ -23,6 +23,8 @@ pub struct Settings {
     pub categories: Vec<String>,
     pub hotkey: String,
     pub autostart: bool,
+    /// 主窗口固定在最前面
+    pub main_on_top: bool,
 }
 
 /// 各家都提供 OpenAI 兼容格式的接口。模型名可以在设置里改。
@@ -49,6 +51,7 @@ impl Default for Settings {
                 .collect(),
             hotkey: "CommandOrControl+Shift+Space".into(),
             autostart: true,
+            main_on_top: false,
         }
     }
 }

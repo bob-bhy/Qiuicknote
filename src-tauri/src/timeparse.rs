@@ -476,9 +476,6 @@ pub fn snooze_hour(now: NaiveDateTime) -> NaiveDateTime {
     now + Duration::hours(1)
 }
 
-pub fn snooze_tomorrow(now: NaiveDateTime) -> NaiveDateTime {
-    at(now.date() + Duration::days(1), 9, 0)
-}
 
 /// 给 AI 的提示：本地规则识别出的时间。
 pub fn describe(p: &Parsed) -> String {
@@ -621,6 +618,5 @@ mod tests {
     #[test]
     fn snoozes() {
         assert_eq!(snooze_hour(dt("2026-11-30 19:30")), dt("2026-11-30 20:30"));
-        assert_eq!(snooze_tomorrow(dt("2026-11-30 19:30")), dt("2026-12-01 09:00"));
     }
 }

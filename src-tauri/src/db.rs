@@ -22,6 +22,7 @@ pub struct Item {
     pub done: bool,
     pub done_at: Option<String>,
     pub alerting: bool,
+    pub pinned: bool,
     pub created_at: String,
 }
 
@@ -57,8 +58,25 @@ CREATE TABLE IF NOT EXISTS corrections (
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.execute_batch("PRAGMA journal_mode=WAL;")?;
-    conn.execute_batch(SCHEMA)?;
+    init(&conn)?;
     Ok(conn)
+}
+
+/// 建表并按版本升级旧数据库。
+fn init(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(SCHEMA)?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version < 1 {
+        // 0.2.0：置顶
+        let has_pinned = conn
+            .prepare("SELECT pinned FROM items LIMIT 0")
+            .is_ok();
+        if !has_pinned {
+            conn.execute_batch("ALTER TABLE items ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        conn.execute_batch("PRAGMA user_version = 1;")?;
+    }
+    Ok(())
 }
 
 fn opt(d: Option<NaiveDateTime>) -> Option<String> {
@@ -81,6 +99,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Item> {
         done: r.get::<_, i64>("done")? != 0,
         done_at: r.get("done_at")?,
         alerting: r.get::<_, i64>("alerting")? != 0,
+        pinned: r.get::<_, i64>("pinned")? != 0,
         created_at: r.get("created_at")?,
     })
 }
@@ -128,19 +147,20 @@ pub fn list(
     let order;
     match view {
         "today" => {
-            where_.push("done = 0 AND kind != 'none' AND due_at < ?".into());
+            // 置顶的事不管哪天都显示在今天最上面
+            where_.push("done = 0 AND (pinned = 1 OR (kind != 'none' AND due_at < ?))".into());
             args.push(tomorrow);
-            order = "due_at ASC";
+            order = "pinned DESC, due_at ASC";
         }
         "week" => {
             where_.push("done = 0 AND kind != 'none' AND due_at < ?".into());
             args.push(week_end);
-            order = "due_at ASC";
+            order = "pinned DESC, due_at ASC";
         }
         "later" => {
             where_.push("done = 0 AND (kind = 'none' OR due_at >= ?)".into());
             args.push(week_end);
-            order = "COALESCE(due_at, '9999') ASC, created_at DESC";
+            order = "pinned DESC, COALESCE(due_at, '9999') ASC, created_at DESC";
         }
         "done" => {
             where_.push("done = 1".into());
@@ -151,7 +171,7 @@ pub fn list(
         }
         _ => {
             where_.push("done = 0".into());
-            order = "COALESCE(due_at, '9999') ASC, created_at DESC";
+            order = "pinned DESC, COALESCE(due_at, '9999') ASC, created_at DESC";
         }
     }
     if let Some(c) = category.filter(|c| !c.is_empty()) {
@@ -298,6 +318,20 @@ pub fn reopen(conn: &Connection, id: i64, next: Option<NaiveDateTime>) -> rusqli
     Ok(())
 }
 
+pub fn set_pinned(conn: &Connection, id: i64, pinned: bool) -> rusqlite::Result<()> {
+    conn.execute("UPDATE items SET pinned = ?2 WHERE id = ?1", params![id, pinned as i64])?;
+    Ok(())
+}
+
+/// 日历：某段时间内（含已完成）的待办。start、end 是 YYYY-MM-DD，含 start 不含 end。
+pub fn range(conn: &Connection, start: &str, end: &str) -> rusqlite::Result<Vec<Item>> {
+    query(
+        conn,
+        "SELECT * FROM items WHERE kind != 'none' AND due_at >= ? AND due_at < ? ORDER BY due_at",
+        vec![format!("{start} 00:00:00"), format!("{end} 00:00:00")],
+    )
+}
+
 pub fn delete(conn: &Connection, id: i64) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM items WHERE id = ?1", [id])?;
     Ok(())
@@ -307,6 +341,28 @@ pub fn snooze(conn: &Connection, id: i64, next: NaiveDateTime) -> rusqlite::Resu
     conn.execute(
         "UPDATE items SET alerting = 0, next_remind_at = ?2 WHERE id = ?1",
         params![id, fmt_dt(next)],
+    )?;
+    Ok(())
+}
+
+/// 推到明天：今天或已过期的待办，日期改到明天（时刻不变），明天 9:00 提醒。
+/// 截止日在明天以后的不改截止日，只是明天再提醒。
+pub fn postpone_to_tomorrow(conn: &Connection, id: i64, now: NaiveDateTime) -> rusqlite::Result<()> {
+    let Some(it) = get(conn, id)? else { return Ok(()) };
+    let tomorrow = now.date() + Duration::days(1);
+    let remind = tomorrow.and_hms_opt(9, 0, 0).unwrap();
+    let due = it.due_at.as_deref().and_then(crate::timeparse::parse_dt);
+    let new_due = match due {
+        Some(d) if d.date() < tomorrow && it.kind != Kind::None => Some(tomorrow.and_time(d.time())),
+        other => other,
+    };
+    let next = match new_due {
+        Some(d) if it.kind == Kind::Remind && d > remind => d,
+        _ => remind,
+    };
+    conn.execute(
+        "UPDATE items SET alerting = 0, due_at = ?2, next_remind_at = ?3, needs_review = 0 WHERE id = ?1",
+        params![id, opt(new_due), if it.kind == Kind::None { None } else { Some(fmt_dt(next)) }],
     )?;
     Ok(())
 }
@@ -363,8 +419,67 @@ mod tests {
 
     fn mem() -> Connection {
         let c = Connection::open_in_memory().unwrap();
-        c.execute_batch(SCHEMA).unwrap();
+        init(&c).unwrap();
         c
+    }
+
+    #[test]
+    fn upgrades_old_database() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap(); // 0.1.0 的表，没有 pinned
+        let t0 = parse_dt("2026-11-29 15:49").unwrap();
+        let p = plan(&parse("研究一下", t0), t0);
+        let id = insert(&c, "研究一下", "研究一下", &p, t0).unwrap();
+        init(&c).unwrap();
+        init(&c).unwrap(); // 重复打开不出错
+        assert!(!get(&c, id).unwrap().unwrap().pinned);
+    }
+
+    #[test]
+    fn pinned_items_show_in_today() {
+        let c = mem();
+        let t0 = parse_dt("2026-11-29 15:49").unwrap();
+        let idea = plan(&parse("研究一下报价工具", t0), t0);
+        let a = insert(&c, "研究一下报价工具", "研究报价工具", &idea, t0).unwrap();
+        let p = plan(&parse("今天下午五点发货", t0), t0);
+        insert(&c, "今天下午五点发货", "发货", &p, t0).unwrap();
+        assert_eq!(list(&c, "today", None, None, t0).unwrap().len(), 1);
+        set_pinned(&c, a, true).unwrap();
+        let l = list(&c, "today", None, None, t0).unwrap();
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].id, a);
+    }
+
+    #[test]
+    fn postpone_moves_today_items_to_tomorrow() {
+        let c = mem();
+        let t0 = parse_dt("2026-11-29 15:49").unwrap();
+        let p = plan(&parse("提醒我 L-SLA-261126-FT 得发货了", t0), t0);
+        let id = insert(&c, "提醒我 L-SLA-261126-FT 得发货了", "发货", &p, t0).unwrap();
+        postpone_to_tomorrow(&c, id, t0).unwrap();
+        let it = get(&c, id).unwrap().unwrap();
+        assert_eq!(it.due_at.as_deref(), Some("2026-11-30 17:00:00"));
+        assert_eq!(it.next_remind_at.as_deref(), Some("2026-11-30 17:00:00"));
+        assert!(list(&c, "today", None, None, t0).unwrap().is_empty());
+
+        // 截止日在后面的：只是明天 9:00 再提醒，截止日不动
+        let p = plan(&parse("周五前报价", t0), t0);
+        let id = insert(&c, "周五前报价", "报价", &p, t0).unwrap();
+        postpone_to_tomorrow(&c, id, t0).unwrap();
+        let it = get(&c, id).unwrap().unwrap();
+        assert_eq!(it.due_at.as_deref(), Some("2026-12-04 18:00:00"));
+        assert_eq!(it.next_remind_at.as_deref(), Some("2026-11-30 09:00:00"));
+    }
+
+    #[test]
+    fn calendar_range() {
+        let c = mem();
+        let t0 = parse_dt("2026-11-29 15:49").unwrap();
+        for raw in ["12月2号报价", "12月31号对账", "1月5号续约"] {
+            let p = plan(&parse(raw, t0), t0);
+            insert(&c, raw, raw, &p, t0).unwrap();
+        }
+        assert_eq!(range(&c, "2026-12-01", "2027-01-01").unwrap().len(), 2);
     }
 
     #[test]

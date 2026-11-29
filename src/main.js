@@ -4,6 +4,7 @@ const { listen } = window.__TAURI__.event;
 const VIEWS = [
   ['today', '今天'],
   ['week', '未来 7 天'],
+  ['calendar', '日历'],
   ['later', '稍后处理'],
   ['all', '全部待办'],
   ['done', '已完成'],
@@ -23,7 +24,10 @@ const KEY_LINKS = {
   gemini: 'https://aistudio.google.com/apikey',
 };
 
-const state = { view: 'today', category: '', query: '', settings: null, openRaw: new Set(), editing: null, confirmDel: null };
+const state = {
+  view: 'today', category: '', query: '', settings: null, openRaw: new Set(), editing: null, confirmDel: null,
+  update: null, updating: false, calMonth: null, calSel: null,
+};
 const listEl = document.getElementById('list');
 const sideEl = document.getElementById('side');
 
@@ -77,11 +81,11 @@ function card(it) {
     : '';
   const acts = it.done
     ? `<button class="link" data-act="reopen">恢复</button><button class="link" data-act="del">${state.confirmDel === it.id ? '确认删除？' : '删除'}</button>`
-    : `<button class="link" data-act="edit">修改</button><button class="link" data-act="tomorrow">推到明天</button><button class="link" data-act="del">${state.confirmDel === it.id ? '确认删除？' : '删除'}</button>`;
+    : `<button class="link" data-act="pin">${it.pinned ? '取消置顶' : '置顶'}</button><button class="link" data-act="edit">修改</button><button class="link" data-act="tomorrow">推到明天</button><button class="link" data-act="del">${state.confirmDel === it.id ? '确认删除？' : '删除'}</button>`;
   let h = `<div class="${cls}" data-id="${it.id}">
     <div class="row1">
       <button class="chk" data-act="${it.done ? 'reopen' : 'done'}" title="${it.done ? '恢复' : '完成'}">${it.done ? '✓' : ''}</button>
-      <div class="title">${esc(it.title)}</div>
+      <div class="title">${it.pinned && !it.done ? '<span class="pin" title="已置顶">📌</span>' : ''}${esc(it.title)}</div>
       ${it.category ? `<span class="tag">${esc(it.category)}</span>` : ''}
     </div>
     <div class="row2">
@@ -127,12 +131,20 @@ function groupByDay(items) {
   return h;
 }
 
+function updateBanner() {
+  if (!state.update) return '';
+  if (state.updating) return '<div class="banner info">正在下载新版本，装好后会自动重启…</div>';
+  return `<div class="banner info">有新版本 ${esc(state.update.version)} 可以更新。<a data-act="install-update">现在更新</a>${state.update.notes ? `<div class="muted" style="margin-top:4px;white-space:pre-wrap">${esc(state.update.notes)}</div>` : ''}</div>`;
+}
+
 async function renderList() {
   if (state.view === 'settings') return renderSettings();
+  if (state.view === 'calendar' && !state.query) return renderCalendar();
   const view = state.query ? 'search' : state.view;
   const items = await invoke('list_items', { view, category: state.category || null, query: state.query || null });
   const title = state.query ? `搜索「${state.query}」` : state.category || VIEWS.find(([k]) => k === state.view)[1];
-  let h = `<h2>${esc(title)}</h2>`;
+  let h = `<h2>${esc(title)}</h2>` + updateBanner();
+  if (state.hotkeyError) h += `<div class="banner">${esc(state.hotkeyError)} <a data-act="go-settings">去设置</a></div>`;
   if (!hasKey()) {
     h += '<div class="banner">还没设置 AI。现在只按本地规则识别时间，标题就是原话。<a data-act="go-settings">去设置 AI</a></div>';
   }
@@ -149,6 +161,7 @@ async function renderList() {
 
 async function refresh() {
   await renderSide();
+  renderOnTop();
   if (state.editing === null && state.view !== 'settings') await renderList();
   else if (state.view === 'settings' && !listEl.querySelector('.settings')) await renderList();
 }
@@ -158,6 +171,13 @@ listEl.addEventListener('click', async (e) => {
   if (!btn) return;
   const act = btn.dataset.act;
   if (act === 'go-settings') { state.view = 'settings'; state.category = ''; return refresh(); }
+  if (act === 'install-update') return installUpdate();
+  if (act === 'cal-prev' || act === 'cal-next') {
+    state.calMonth = new Date(state.calMonth.getFullYear(), state.calMonth.getMonth() + (act === 'cal-prev' ? -1 : 1), 1);
+    return renderCalendar();
+  }
+  if (act === 'cal-today') { state.calMonth = null; state.calSel = null; return renderCalendar(); }
+  if (act === 'cal-day') { state.calSel = btn.dataset.date; return renderCalendar(); }
   const cardEl = btn.closest('.card');
   if (!cardEl) return;
   const id = Number(cardEl.dataset.id);
@@ -165,6 +185,7 @@ listEl.addEventListener('click', async (e) => {
     if (act === 'done') await invoke('complete_item', { id });
     else if (act === 'reopen') await invoke('reopen_item', { id });
     else if (act === 'tomorrow') await invoke('snooze_item', { id, mode: 'tomorrow' });
+    else if (act === 'pin') await invoke('toggle_pin', { id });
     else if (act === 'raw') { state.openRaw.has(id) ? state.openRaw.delete(id) : state.openRaw.add(id); await renderList(); }
     else if (act === 'edit') { state.editing = id; await renderList(); }
     else if (act === 'cancel') { state.editing = null; await renderList(); }
@@ -205,7 +226,7 @@ quick.addEventListener('keydown', async (e) => {
   const v = quick.value.trim();
   if (!v) return;
   quick.value = '';
-  await invoke('add_item', { raw: v });
+  await invoke('add_item', { raw: v, onDate: state.view === 'calendar' ? state.calSel : null });
 });
 
 let searchTimer;
@@ -255,9 +276,21 @@ function renderSettings() {
       <p class="help">格式例如 CommandOrControl+Shift+Space、Alt+Space、CommandOrControl+Shift+J。CommandOrControl 在 Mac 上是 ⌘，在 Windows 上是 Ctrl。</p>
       <div class="row"><label>开机自动启动</label><input id="s-auto" type="checkbox" style="justify-self:start" ${draft.autostart ? 'checked' : ''} /></div>
     </section>
+    <section>
+      <h3>版本与更新</h3>
+      <div>当前版本 <span id="s-version"></span> <button id="s-check" style="margin-left:8px">检查更新</button></div>
+      <div id="s-update-msg" class="msg"></div>
+      <p class="help">软件每 6 小时自动检查一次，有新版本会在主窗口顶部提示，点一下就能更新。</p>
+    </section>
     <button class="primary" id="s-save">保存设置</button>
     <span id="s-save-msg" class="msg"></span>
   </div>`;
+  fillVersion();
+}
+
+async function fillVersion() {
+  const v = document.getElementById('s-version');
+  if (v) v.textContent = await invoke('app_version');
 }
 
 function readDraft() {
@@ -277,6 +310,25 @@ listEl.addEventListener('click', async (e) => {
   if (state.view !== 'settings') return;
   const pb = e.target.closest('[data-p]');
   if (pb) { readDraft(); draftProvider = pb.dataset.p; renderSettings(); return; }
+  if (e.target.id === 's-check') {
+    const msg = document.getElementById('s-update-msg');
+    msg.className = 'msg';
+    msg.textContent = '检查中…';
+    try {
+      const u = await invoke('check_update');
+      state.update = u;
+      if (u) {
+        msg.className = 'msg ok';
+        msg.innerHTML = `有新版本 ${esc(u.version)}。<a data-act="install-update" style="cursor:pointer;color:var(--accent)">现在更新</a>`;
+      } else {
+        msg.textContent = '已经是最新版本。';
+      }
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = String(err);
+    }
+    return;
+  }
   if (e.target.id === 's-test') {
     readDraft();
     const msg = document.getElementById('s-test-msg');
@@ -296,6 +348,7 @@ listEl.addEventListener('click', async (e) => {
     try {
       await invoke('save_settings', { s: draft });
       state.settings = await invoke('get_settings');
+      state.hotkeyError = await invoke('hotkey_error');
       draft = null;
       msg.textContent = '';
       renderSettings();
@@ -321,11 +374,96 @@ listEl.addEventListener('change', (e) => {
 // 离开设置页时丢弃没保存的草稿
 sideEl.addEventListener('click', () => { draft = null; draftProvider = null; }, true);
 
-async function init() {
+// ---------- 日历 ----------
+function ymd(d) {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+async function renderCalendar() {
+  const today = new Date();
+  if (!state.calMonth) state.calMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+  if (!state.calSel) state.calSel = ymd(today);
+  const m = state.calMonth;
+  // 从这个月 1 号所在那周的周一开始，画 6 周
+  const start = new Date(m.getFullYear(), m.getMonth(), 1 - ((m.getDay() + 6) % 7));
+  const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 42);
+  const items = await invoke('list_range', { start: ymd(start), end: ymd(end) });
+  const byDay = {};
+  for (const it of items) (byDay[it.due_at.slice(0, 10)] ||= []).push(it);
+
+  let h = `<div class="cal-head">
+    <button data-act="cal-prev">‹</button>
+    <h2>${m.getFullYear()} 年 ${m.getMonth() + 1} 月</h2>
+    <button data-act="cal-next">›</button>
+    <button data-act="cal-today">回到今天</button>
+  </div>` + updateBanner();
+  h += '<div class="cal">' + ['一', '二', '三', '四', '五', '六', '日'].map((w) => `<div class="cal-wd">周${w}</div>`).join('');
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+    const key = ymd(d);
+    const list = byDay[key] || [];
+    const cls = ['cal-day', d.getMonth() !== m.getMonth() ? 'other' : '', key === ymd(today) ? 'today' : '', key === state.calSel ? 'sel' : ''].join(' ');
+    const chips = list.slice(0, 3).map((it) => {
+      const c = it.done ? 'done' : isOverdue(it) ? 'overdue' : it.needs_review ? 'review' : '';
+      return `<div class="chip ${c}">${esc(it.title)}</div>`;
+    }).join('');
+    const more = list.length > 3 ? `<div class="more">还有 ${list.length - 3} 件</div>` : '';
+    h += `<div class="${cls}" data-act="cal-day" data-date="${key}"><div class="num">${d.getDate()}</div>${chips}${more}</div>`;
+  }
+  h += '</div>';
+  const sel = parseDt(state.calSel + ' 00:00:00');
+  const dayItems = (byDay[state.calSel] || []).slice().sort((a, b) => a.done - b.done);
+  h += `<div class="day">${esc(dayLabel(sel))}${dayLabel(sel) === '今天' ? ' ' + (sel.getMonth() + 1) + '月' + sel.getDate() + '日' : ''} · 在上面的输入框记一条，会记在这天</div>`;
+  h += dayItems.length ? dayItems.map(card).join('') : '<div class="empty" style="padding:16px 0">这天没有待办。</div>';
+  listEl.innerHTML = h;
+}
+
+// ---------- 主窗口置顶 ----------
+function renderOnTop() {
+  const b = document.getElementById('ontop');
+  const on = !!(state.settings && state.settings.main_on_top);
+  b.classList.toggle('on', on);
+  b.textContent = on ? '📌 已固定在最前' : '📌 固定在最前';
+}
+
+document.getElementById('ontop').addEventListener('click', async () => {
+  const on = !state.settings.main_on_top;
+  await invoke('set_main_on_top', { on });
   state.settings = await invoke('get_settings');
+  renderOnTop();
+});
+
+// ---------- 自动更新 ----------
+async function installUpdate() {
+  if (state.updating) return;
+  state.updating = true;
+  await renderList();
+  try {
+    await invoke('install_update');
+  } catch (err) {
+    state.updating = false;
+    await renderList();
+    showError(err);
+  }
+}
+
+async function init() {
+  // 后台还没准备好时重试几次，不让整个页面空白
+  for (let i = 0; ; i++) {
+    try {
+      state.settings = await invoke('get_settings');
+      break;
+    } catch (err) {
+      if (i >= 30) throw err;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
   if (!hasKey()) state.view = 'today';
+  state.update = await invoke('pending_update');
+  state.hotkeyError = await invoke('hotkey_error');
   await refresh();
   listen('items-changed', refresh);
+  listen('update-available', (e) => { state.update = e.payload; if (state.editing === null) renderList(); });
   setInterval(refresh, 60000);
 }
 init();
