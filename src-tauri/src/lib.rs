@@ -404,7 +404,47 @@ async fn test_ai(app: AppHandle, cfg: settings::ProviderCfg) -> R<String> {
     Ok(format!("可以用。例句「{raw}」→ 标题「{}」，{when}，分类「{}」", out.title, out.category))
 }
 
+// ---------- 自检（只在 CI 里用：设置环境变量 QUICKNOTE_SELFTEST=结果文件路径） ----------
+
+fn selftest_path() -> Option<PathBuf> {
+    std::env::var_os("QUICKNOTE_SELFTEST").map(PathBuf::from)
+}
+
+#[tauri::command]
+async fn selftest_mode() -> bool {
+    selftest_path().is_some()
+}
+
+#[tauri::command]
+async fn ping_async() -> String {
+    "pong".into()
+}
+
+#[tauri::command]
+fn ping_sync() -> String {
+    "pong".into()
+}
+
+#[tauri::command]
+async fn selftest_report(app: AppHandle, ok: bool, log: String) {
+    if let Some(p) = selftest_path() {
+        let _ = std::fs::write(&p, format!("{}\n{log}\n", if ok { "OK" } else { "FAIL" }));
+    }
+    app.exit(if ok { 0 } else { 1 });
+}
+
+fn start_selftest_watchdog() {
+    if let Some(p) = selftest_path() {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(90));
+            let _ = std::fs::write(&p, "TIMEOUT：90 秒内界面没有报告结果（命令调用可能卡住了）\n");
+            std::process::exit(3);
+        });
+    }
+}
+
 pub fn run() {
+    start_selftest_watchdog();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
@@ -479,6 +519,10 @@ pub fn run() {
             get_settings,
             save_settings,
             test_ai,
+            selftest_mode,
+            ping_async,
+            ping_sync,
+            selftest_report,
         ])
         .build(tauri::generate_context!())
         .expect("启动随手记失败")

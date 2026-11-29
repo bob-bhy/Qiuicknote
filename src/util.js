@@ -1,3 +1,19 @@
+// 页面出错时在顶部显示红条，方便截图反馈
+window.__qnErrors = [];
+function showError(msg) {
+  window.__qnErrors.push(String(msg));
+  let bar = document.getElementById('errbar');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'errbar';
+    bar.className = 'errbar';
+    document.body.prepend(bar);
+  }
+  bar.textContent = '出错了（请截图发给开发者）：' + msg;
+}
+window.addEventListener('error', (e) => showError(`${e.message} @${(e.filename || '').split('/').pop()}:${e.lineno}`));
+window.addEventListener('unhandledrejection', (e) => showError((e.reason && e.reason.message) || e.reason));
+
 // 三个窗口共用的小工具
 const WD = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 

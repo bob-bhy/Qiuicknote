@@ -94,3 +94,5 @@ body.reminder { background: var(--panel); overflow: hidden; }
 .rem .w { font-size: 12px; color: var(--muted); margin: 3px 0 8px; }
 .rem .w.overdue { color: var(--danger); }
 .rem .b { display: flex; gap: 6px; }
+
+.errbar { position: fixed; top: 0; left: 0; right: 0; z-index: 99; background: var(--danger); color: #fff; padding: 6px 12px; font-size: 12px; }
