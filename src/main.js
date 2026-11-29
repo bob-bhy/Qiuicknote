@@ -625,6 +625,7 @@ listEl.addEventListener('focusout', (e) => {
 // ---------- 快速记录 ----------
 let pvTimer;
 async function updatePreview() {
+  previewEl.classList.remove('err');
   const v = quick.value.trim();
   if (!v) { previewEl.innerHTML = ''; return; }
   const kind = await invoke('input_intent', { raw: v });
@@ -648,8 +649,32 @@ const askBox = askPanel($('ask-box'), {
   onReveal: (it) => revealItem(it),
 });
 
+// 话筒：说完转成文字填进输入框，看一眼再回车
+const mic = voiceButton($('mic'), {
+  onText: (text) => {
+    quick.value = (quick.value.trim() ? quick.value.trim() + ' ' : '') + text;
+    quick.focus();
+    updatePreview();
+  },
+  onState: (st, text) => {
+    $('composer').classList.toggle('listening', st === 'rec');
+    if (st === 'idle') return updatePreview();
+    previewEl.innerHTML = `${icon(st === 'err' ? 'bell' : 'mic')}<span>${esc(text)}</span>`;
+    previewEl.classList.toggle('err', st === 'err');
+  },
+});
+
 quick.addEventListener('keydown', async (e) => {
+  // 正在录音：回车结束、Esc 取消
+  if (mic.recording && (e.key === 'Enter' || e.key === 'Escape')) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Enter') mic.finish();
+    else mic.cancel();
+    return;
+  }
   if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+  if (mic.busy) return;
   const v = quick.value.trim();
   if (!v) {
     // 面板开着时直接回车：确认修改
@@ -783,6 +808,16 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------- 设置 ----------
+// 语音转文字用哪家：当前的、备用的，再按 OpenAI、智谱、通义千问、Gemini 的顺序找填了 Key 的（和后台一致）
+function voiceNote(st) {
+  const names = { openai: 'OpenAI', glm: '智谱 GLM', qwen: '通义千问', gemini: 'Gemini' };
+  const k = [st.provider, st.fallback, 'openai', 'glm', 'qwen', 'gemini']
+    .find((x) => names[x] && st.providers[x] && st.providers[x].api_key.trim());
+  return k
+    ? `点输入框右边的${icon('mic')}说一句，转成文字填进输入框，看一眼再回车。现在用 <b>${names[k]}</b> 转文字。`
+    : `点输入框右边的${icon('mic')}说一句就能记。要用 OpenAI、智谱、通义千问或 Gemini 的 Key（DeepSeek 不支持语音），在上面填一家就行；也可以用系统自带的听写：Windows 按 Win+H，Mac 按两下 Fn 键。`;
+}
+
 let draft = null;
 let draftProvider = null;
 
@@ -836,10 +871,11 @@ function renderSettings() {
     </section>
     <section>
       <h3>${icon('sparkle')}AI 助手</h3>
-      <p class="desc">每天早上的简报、拖延提醒、起草周计划。设置了 AI 由 AI 来写；没设置也会按本地规则提醒你。</p>
+      <p class="desc">每天早上的简报、拖延提醒、起草周计划、语音记一条。设置了 AI 由 AI 来写；没设置也会按本地规则提醒你。</p>
       <div class="row"><label>今日简报</label><label class="switch-row"><input id="s-brief" type="checkbox" ${draft.brief_on ? 'checked' : ''} />每天 9:00 弹出今日简报：今天要做的、过期的、该跟进的客户</label></div>
       <div class="row"><label>拖延提醒</label><div class="inline stale">客户超过 <input id="s-stale" class="num" type="number" min="1" max="90" value="${draft.stale_days}" /> 天没动静，就在简报里提醒我跟进</div></div>
       <p class="help" style="margin:-4px 0 0 106px">待办往后推了 3 次、过期 3 天以上的，也会在简报里提醒。</p>
+      <div class="row top"><label>语音记一条</label><div class="voice-note">${voiceNote(draft)}</div></div>
     </section>
     <section>
       <h3>${icon('target')}周计划</h3>

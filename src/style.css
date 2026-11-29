@@ -650,3 +650,25 @@ body.reminder .head span { flex: 1; }
 .ap-f { display: flex; align-items: center; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
 .ap-f .hint { font-size: 12px; color: var(--muted); }
 .btn.primary.danger { background: var(--danger); border-color: var(--danger); }
+
+/* ---------- 语音记一条 ---------- */
+.mic-btn { position: relative; width: 30px; height: 30px; border-radius: 8px; border: none; background: none; color: var(--muted); display: grid; place-items: center; cursor: pointer; flex-shrink: 0; padding: 0; }
+.mic-btn:hover { background: var(--hover); color: var(--accent); }
+.mic-btn .ic { width: 18px; height: 18px; position: relative; z-index: 1; }
+.mic-btn .lv { position: absolute; inset: 3px; border-radius: 50%; background: var(--danger-soft); transform: scale(calc(0.6 + var(--lv, 0) * 0.6)); opacity: 0; transition: transform .1s linear; }
+.mic-btn.on { color: var(--danger); }
+.mic-btn.on .lv { opacity: 1; }
+.mic-btn.busy { color: var(--accent); }
+.mic-btn.busy .ic { animation: pulse 1s ease-in-out infinite; }
+.composer.listening .composer-box { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
+.preview.err { color: var(--danger); align-items: flex-start; line-height: 1.6; }
+.preview.err .ic { margin-top: 3px; flex-shrink: 0; }
+.cap-hint.rec { color: var(--danger); }
+.cap-msg { font-size: 12.5px; line-height: 1.6; color: var(--danger); padding-left: 30px; }
+.cap-msg:empty { display: none; }
+.settings .voice-note { font-size: 13px; color: var(--text-2); line-height: 1.7; }
+.settings .voice-note .ic { width: 14px; height: 14px; vertical-align: -2px; margin: 0 2px; color: var(--accent); }
+.composer.listening .preview { color: var(--danger); }
+body.capture.listening .cap-box { border-top-color: var(--danger); }
+.settings .row.top { align-items: flex-start; margin-top: 14px; }
+.settings .row.top > label { padding-top: 1px; }

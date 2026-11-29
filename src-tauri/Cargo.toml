@@ -1,6 +1,6 @@
 [package]
 name = "quicknote"
-version = "0.6.0"
+version = "0.7.0"
 description = "随手记：快捷键记录，AI 整理，到点提醒"
 edition = "2021"
 
@@ -25,4 +25,5 @@ chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots", "system-proxy", "http2", "charset"] }
 arboard = { version = "3", default-features = false }
 regex = "1"
+base64 = "0.22"
 tokio = { version = "1", features = ["time"] }
