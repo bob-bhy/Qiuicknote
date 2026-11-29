@@ -4,7 +4,7 @@ use crate::db::Item;
 use rusqlite::Connection;
 use std::path::Path;
 
-const HEAD: [&str; 10] = ["标题", "状态", "时间", "方式", "重复", "分类", "原话", "补充", "记录时间", "完成时间"];
+const HEAD: [&str; 10] = ["标题", "状态", "时间", "方式", "重复", "分类", "原话", "备注", "记录时间", "完成时间"];
 const WIDTH: [f64; 10] = [40.0, 8.0, 18.0, 10.0, 14.0, 10.0, 40.0, 30.0, 18.0, 18.0];
 
 fn short(s: &Option<String>) -> String {

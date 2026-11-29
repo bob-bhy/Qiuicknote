@@ -4,6 +4,7 @@ mod assist;
 mod backup;
 mod clip;
 mod db;
+mod detail;
 mod export;
 mod plan;
 mod repeat;
@@ -384,6 +385,11 @@ fn backup_dir(st: &AppState) -> PathBuf {
     }
 }
 
+/// 附件放在哪里
+fn att_root(st: &AppState) -> PathBuf {
+    st.data_dir.join("attachments")
+}
+
 fn snapshot(st: &AppState) -> backup::Snapshot {
     let s = st.settings.lock().unwrap();
     backup::Snapshot { categories: s.categories.clone(), plan_sections: s.plan_sections.clone() }
@@ -398,6 +404,10 @@ fn run_daily_backup(app: &AppHandle, t: NaiveDateTime) {
         let db = st.db.lock().unwrap();
         backup::daily(&db, &dir, t, &snap)
     };
+    // 新备份了一份：附件也同步过去
+    if let Ok(Some(_)) = &r {
+        detail::mirror(&att_root(&st), &dir.join("附件"));
+    }
     let mut err = st.backup_error.lock().unwrap();
     match r {
         Ok(_) => *err = None,
@@ -439,6 +449,7 @@ fn backup_now(st: State<AppState>) -> R<backup::BackupInfo> {
         let db = st.db.lock().unwrap();
         backup::manual(&db, &dir, now(), "manual", &snap)?
     };
+    detail::mirror(&att_root(&st), &dir.join("附件"));
     *st.backup_error.lock().unwrap() = None;
     backup::inspect(&p)
 }
@@ -467,6 +478,10 @@ fn backup_restore(app: AppHandle, st: State<AppState>, path: String) -> R<String
         backup::manual(&db, &dir, now(), "before", &snap)?;
         backup::restore(&mut db, &src)?
     };
+    // 备份文件旁边的「附件」文件夹里有、这台电脑上没有的附件，复制回来（换电脑时用）
+    if let Some(parent) = src.parent() {
+        detail::mirror(&parent.join("附件"), &att_root(&st));
+    }
     // 备份里的分类、周计划栏目，现在没有的补上
     if let Some(g) = got {
         let mut s = st.settings.lock().unwrap();
@@ -567,6 +582,203 @@ async fn export_data(app: AppHandle, format: String) -> R<Option<Exported>> {
     let db = st.db.lock().unwrap();
     let count = if ext == "csv" { export::write_csv(&db, &p)? } else { export::write_xlsx(&db, &p)? };
     Ok(Some(Exported { path: p.to_string_lossy().to_string(), count }))
+}
+
+// ---------- 备注、子任务、附件 ----------
+
+#[derive(Serialize)]
+struct Detail {
+    item: db::Item,
+    subtasks: Vec<detail::Subtask>,
+    attachments: Vec<detail::Attachment>,
+}
+
+#[tauri::command]
+fn item_detail(st: State<AppState>, id: i64) -> R<Detail> {
+    let root = att_root(&st);
+    let db = st.db.lock().unwrap();
+    Ok(Detail {
+        item: db::get(&db, id).map_err(es)?.ok_or("找不到这条待办")?,
+        subtasks: detail::subtasks(&db, id).map_err(es)?,
+        attachments: detail::attachments(&db, &root, id).map_err(es)?,
+    })
+}
+
+#[tauri::command]
+fn set_note(app: AppHandle, st: State<AppState>, id: i64, note: String) -> R<()> {
+    {
+        let db = st.db.lock().unwrap();
+        db::set_note(&db, id, &note).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn sub_add(app: AppHandle, st: State<AppState>, item_id: i64, texts: Vec<String>, after: Option<i64>) -> R<Vec<i64>> {
+    let ids = {
+        let db = st.db.lock().unwrap();
+        db::get(&db, item_id).map_err(es)?.ok_or("找不到这条待办")?;
+        detail::sub_add(&db, item_id, &texts, after, now()).map_err(es)?
+    };
+    emit_changed(&app);
+    Ok(ids)
+}
+
+/// 勾掉或取消一个子任务。返回这条待办的子任务是不是全做完了
+#[tauri::command]
+fn sub_toggle(app: AppHandle, st: State<AppState>, id: i64, done: bool) -> R<bool> {
+    let all = {
+        let db = st.db.lock().unwrap();
+        detail::sub_set_done(&db, id, done).map_err(es)?;
+        let item: i64 = db.query_row("SELECT item_id FROM subtasks WHERE id = ?1", [id], |r| r.get(0)).map_err(es)?;
+        detail::subtasks(&db, item).map_err(es)?.iter().all(|s| s.done)
+    };
+    emit_changed(&app);
+    Ok(all)
+}
+
+#[tauri::command]
+fn sub_edit(app: AppHandle, st: State<AppState>, id: i64, text: String) -> R<()> {
+    if text.trim().is_empty() {
+        return Err("内容不能是空的".into());
+    }
+    {
+        let db = st.db.lock().unwrap();
+        detail::sub_edit(&db, id, &text).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn sub_delete(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
+    {
+        let db = st.db.lock().unwrap();
+        detail::sub_delete(&db, id).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(())
+}
+
+fn add_paths(app: &AppHandle, item_id: i64, paths: &[PathBuf]) -> R<Vec<detail::Attachment>> {
+    let st = app.state::<AppState>();
+    let root = att_root(&st);
+    let mut out = Vec::new();
+    let mut errs = Vec::new();
+    {
+        let db = st.db.lock().unwrap();
+        db::get(&db, item_id).map_err(es)?.ok_or("找不到这条待办")?;
+        for p in paths {
+            match detail::add_file(&db, &root, item_id, p, now()) {
+                Ok(a) => out.push(a),
+                Err(e) => errs.push(e),
+            }
+        }
+    }
+    emit_changed(app);
+    if out.is_empty() && !errs.is_empty() {
+        return Err(errs.join("；"));
+    }
+    Ok(out)
+}
+
+/// 点「添加文件」：选一个或几个文件
+#[tauri::command]
+async fn attach_pick(app: AppHandle, item_id: i64) -> R<Vec<detail::Attachment>> {
+    let mut d = app.dialog().file();
+    if let Ok(dir) = app.path().document_dir() {
+        d = d.set_directory(dir);
+    }
+    let Some(files) = d.blocking_pick_files() else { return Ok(vec![]) };
+    let paths: Vec<PathBuf> = files.into_iter().filter_map(|f| f.into_path().ok()).collect();
+    add_paths(&app, item_id, &paths)
+}
+
+/// 把文件拖进来
+#[tauri::command]
+fn attach_paths(app: AppHandle, item_id: i64, paths: Vec<String>) -> R<Vec<detail::Attachment>> {
+    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    add_paths(&app, item_id, &paths)
+}
+
+/// 粘贴截图：data 是图片内容的 base64
+#[tauri::command]
+fn attach_image(app: AppHandle, st: State<AppState>, item_id: i64, name: Option<String>, data: String) -> R<detail::Attachment> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|_| "图片数据不对")?;
+    let t = now();
+    let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("截图 {}.png", t.format("%m-%d %H%M%S")));
+    let a = {
+        let db = st.db.lock().unwrap();
+        db::get(&db, item_id).map_err(es)?.ok_or("找不到这条待办")?;
+        detail::add_bytes(&db, &att_root(&st), item_id, &name, &bytes, t)?
+    };
+    emit_changed(&app);
+    Ok(a)
+}
+
+/// 图片附件的缩略图（data URL）
+#[tauri::command]
+fn attachment_thumb(st: State<AppState>, id: i64) -> R<String> {
+    use base64::Engine;
+    let (p, name) = {
+        let db = st.db.lock().unwrap();
+        detail::path_of(&db, &att_root(&st), id).map_err(es)?.ok_or("找不到这个附件")?
+    };
+    if !detail::is_image(&name) {
+        return Err("不是图片".into());
+    }
+    let meta = std::fs::metadata(&p).map_err(|_| "找不到文件")?;
+    if meta.len() > 20 * 1024 * 1024 {
+        return Err("图片太大，点开看".into());
+    }
+    let data = std::fs::read(&p).map_err(es)?;
+    let ext = name.rsplit('.').next().unwrap_or("png").to_lowercase();
+    let mime = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        _ => "image/png",
+    };
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(data)))
+}
+
+/// 用系统默认的软件打开附件（reveal：在文件夹里显示）
+#[tauri::command]
+fn attachment_open(st: State<AppState>, id: i64, reveal: bool) -> R<()> {
+    let (p, _) = {
+        let db = st.db.lock().unwrap();
+        detail::path_of(&db, &att_root(&st), id).map_err(es)?.ok_or("找不到这个附件")?
+    };
+    if !p.exists() {
+        return Err("文件找不到了（可能被删了，或者是在别的电脑上加的）".into());
+    }
+    if reveal {
+        return open_in_files(&p, true);
+    }
+    use std::process::Command;
+    #[cfg(target_os = "windows")]
+    let r = {
+        use std::os::windows::process::CommandExt;
+        Command::new("cmd").raw_arg(format!("/C start \"\" \"{}\"", p.display())).creation_flags(0x0800_0000).spawn()
+    };
+    #[cfg(target_os = "macos")]
+    let r = Command::new("open").arg(&p).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let r = Command::new("xdg-open").arg(&p).spawn();
+    r.map(|_| ()).map_err(|e| format!("打不开：{e}"))
+}
+
+#[tauri::command]
+fn attachment_delete(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
+    {
+        let db = st.db.lock().unwrap();
+        detail::delete_attachment(&db, &att_root(&st), id).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(())
 }
 
 // ---------- 开机启动、托盘 ----------
@@ -945,6 +1157,7 @@ fn edit_apply(app: AppHandle, st: State<AppState>, changes: Vec<ask::Apply>) -> 
                 }
                 "delete" => {
                     db::delete(&db, c.id).map_err(es)?;
+                    detail::delete_for_item(&db, &att_root(&st), c.id).map_err(es)?;
                     plan::on_item_deleted(&db, c.id).map_err(es)?;
                 }
                 _ => continue,
@@ -1515,6 +1728,7 @@ fn delete_item(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
     {
         let db = st.db.lock().unwrap();
         db::delete(&db, id).map_err(es)?;
+        detail::delete_for_item(&db, &att_root(&st), id).map_err(es)?;
         plan::on_item_deleted(&db, id).map_err(es)?;
     }
     emit_changed(&app);
@@ -1916,6 +2130,18 @@ pub fn run() {
             reveal_path,
             export_data,
             autostart_state,
+            item_detail,
+            set_note,
+            sub_add,
+            sub_toggle,
+            sub_edit,
+            sub_delete,
+            attach_pick,
+            attach_paths,
+            attach_image,
+            attachment_thumb,
+            attachment_open,
+            attachment_delete,
             autostart_set,
             tray_hint,
             tray_hint_ok,

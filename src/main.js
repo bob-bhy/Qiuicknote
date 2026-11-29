@@ -322,9 +322,7 @@ function row(it, timeOnly = false) {
   if (it.category) meta += `<span class="cat"><i class="dot" style="--c:${catColor(catIndex(it.category))}"></i>${esc(it.category)}</span>`;
   if (it.ai_status === 'pending') meta += `<span class="ai">${icon('sparkle')}AI 整理中</span>`;
   else if (it.ai_status === 'failed') meta += '<span class="ai err">AI 整理失败，稍后自动重试</span>';
-  if (it.raw.trim() !== it.title.trim() || it.note) {
-    meta += `<button class="link" data-act="raw">${state.openRaw.has(it.id) ? '收起原话' : '看原话'}</button>`;
-  }
+  meta += detailChips(it);
   const title = state.titleEdit === it.id
     ? `<input class="title-input" value="${esc(it.title)}" maxlength="200" />`
     : `<span class="title" data-act="title" title="点击修改标题">${esc(it.title)}</span>${it.pinned && !it.done ? `<span class="pin-mark" title="已置顶">${icon('pin')}</span>` : ''}`;
@@ -332,13 +330,13 @@ function row(it, timeOnly = false) {
     ? '<button class="mini danger" data-act="del">确认删除</button>'
     : actBtn('del', 'trash', '删除', 'danger');
   const acts = it.done
-    ? actBtn('reopen', 'undo', '恢复成没完成') + del
+    ? actBtn('d-open', 'note', '备注、子任务、附件') + actBtn('reopen', 'undo', '恢复成没完成') + del
     : actBtn('pin', 'pin', it.pinned ? '取消置顶' : '置顶', it.pinned ? 'on' : '') +
-      actBtn('tomorrow', 'arrowRight', '推到明天') + actBtn('edit', 'edit', '改时间和分类') + del;
+      actBtn('tomorrow', 'arrowRight', '推到明天') + actBtn('d-open', 'note', '备注、子任务、附件') + actBtn('edit', 'edit', '改时间和分类') + del;
   let h = `<div class="${cls}" data-id="${it.id}">
     <button class="check" data-act="${it.done ? 'reopen' : 'done'}" title="${it.done ? '恢复' : '完成'}">${icon('check')}</button>
     <div class="body"><div>${title}</div><div class="meta">${meta}</div>`;
-  if (state.openRaw.has(it.id)) h += `<div class="raw">原话：${esc(it.raw)}${it.note ? '\n补充：' + esc(it.note) : ''}</div>`;
+  if (state.detailId === it.id) h += detailPanel(it);
   if (state.editing === it.id) h += editForm(it);
   return h + `</div><div class="acts ${state.confirmDel === it.id ? 'show' : ''}">${acts}</div></div>`;
 }
@@ -489,6 +487,7 @@ async function renderList() {
   if (state.view === 'plan' && !state.query) return renderPlan();
   const view = state.query ? 'search' : state.view;
   const items = await invoke('list_items', { view, category: state.category || null, query: state.query || null });
+  await loadDetail(items);
   if (tok !== renderSeq) return;
   if (view === 'today' && !state.category) {
     state.todayLeft = items.length;
@@ -506,6 +505,7 @@ async function renderList() {
 }
 
 function afterRender() {
+  afterDetailRender();
   const ti = listEl.querySelector('.title-input');
   if (ti) { ti.focus(); ti.setSelectionRange(ti.value.length, ti.value.length); }
   if (state.flashId) {
@@ -519,6 +519,7 @@ async function refresh() {
   renderOnTop();
   // 正在改的时候不刷新，免得输入的内容被冲掉
   if (state.editing !== null || state.titleEdit !== null) return;
+  if (detailBusy()) return;
   // 周计划正在写的一行、正在设的提醒，也不刷新
   const pin = listEl.querySelector('.plan-input');
   if (state.view === 'plan' && (state.planRemind !== null || (pin && pin.value.trim()))) return;
@@ -548,6 +549,11 @@ document.querySelector('.page').addEventListener('click', async (e) => {
   }
   if (act === 'plan-draft' || act.startsWith('draft-')) {
     try { await draftAction(act); } catch (err) { toast(String(err), true); }
+    return;
+  }
+  if (act.startsWith('d-')) {
+    const itemEl = btn.closest('.item');
+    try { await detailAction(act, btn, itemEl ? Number(itemEl.dataset.id) : state.detailId); } catch (err) { toast(String(err), true); }
     return;
   }
   if (act.startsWith('plan-')) {
@@ -1329,6 +1335,7 @@ async function renderCalendar() {
   const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 42);
   const tok = renderSeq;
   const items = await invoke('list_range', { start: ymd(start), end: ymd(end) });
+  await loadDetail(items);
   if (tok !== renderSeq) return;
   const byDate = {};
   for (const it of items) (byDate[it.due_at.slice(0, 10)] ||= []).push(it);

@@ -26,6 +26,10 @@ pub struct Item {
     pub created_at: String,
     /// 重复规则（见 repeat.rs），空字符串是不重复
     pub repeat: String,
+    /// 子任务做完几个、一共几个；附件几个
+    pub sub_done: i64,
+    pub sub_total: i64,
+    pub attach_count: i64,
 }
 
 const SCHEMA: &str = "
@@ -71,6 +75,8 @@ pub(crate) fn init(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(crate::plan::SCHEMA)?;
     // 0.5.0：简报、拖延提醒用的键值表
     conn.execute_batch(crate::assist::SCHEMA)?;
+    // 0.9.0：子任务、附件
+    conn.execute_batch(crate::detail::SCHEMA)?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version < 1 {
         // 0.2.0：置顶
@@ -135,6 +141,9 @@ fn from_row(r: &Row) -> rusqlite::Result<Item> {
         pinned: r.get::<_, i64>("pinned")? != 0,
         created_at: r.get("created_at")?,
         repeat: r.get("repeat_rule")?,
+        sub_done: 0,
+        sub_total: 0,
+        attach_count: 0,
     })
 }
 
@@ -156,13 +165,36 @@ pub fn insert(conn: &Connection, raw: &str, title: &str, plan: &Plan, now: Naive
 }
 
 pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Item>> {
-    conn.query_row("SELECT * FROM items WHERE id = ?1", [id], from_row).optional()
+    let mut v: Vec<Item> = conn.query_row("SELECT * FROM items WHERE id = ?1", [id], from_row).optional()?.into_iter().collect();
+    fill_counts(conn, &mut v)?;
+    Ok(v.pop())
+}
+
+/// 补上子任务、附件的个数（列表上显示「2/5」「附件 3」）
+fn fill_counts(conn: &Connection, items: &mut [Item]) -> rusqlite::Result<()> {
+    let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
+    let m = crate::detail::counts_for(conn, &ids)?;
+    for it in items.iter_mut() {
+        if let Some(&(d, t, a)) = m.get(&it.id) {
+            (it.sub_done, it.sub_total, it.attach_count) = (d, t, a);
+        }
+    }
+    Ok(())
 }
 
 fn query(conn: &Connection, sql: &str, args: Vec<String>) -> rusqlite::Result<Vec<Item>> {
     let mut st = conn.prepare(sql)?;
     let rows = st.query_map(params_from_iter(args), from_row)?;
-    rows.collect()
+    let mut v: Vec<Item> = rows.collect::<rusqlite::Result<_>>()?;
+    fill_counts(conn, &mut v)?;
+    Ok(v)
+}
+
+/// 改备注
+pub fn set_note(conn: &Connection, id: i64, note: &str) -> rusqlite::Result<()> {
+    let note: String = note.trim_end().chars().take(5000).collect();
+    conn.execute("UPDATE items SET note = ?2 WHERE id = ?1", params![id, note])?;
+    Ok(())
 }
 
 /// 没完成的，加上 since 以后记过或完成过的（一句话改待办、随口问用）
@@ -528,6 +560,7 @@ pub fn complete(conn: &Connection, id: i64, now: NaiveDateTime) -> rusqlite::Res
         params![id, opt(plan.due_at), opt(plan.next_remind_at), fmt_dt(now)],
     )?;
     let new_id = conn.last_insert_rowid();
+    crate::detail::copy_subtasks(conn, id, new_id, now)?;
     conn.execute("UPDATE items SET spawned_id = ?2 WHERE id = ?1", params![id, new_id])?;
     Ok(Some(new_id))
 }
@@ -539,7 +572,9 @@ pub fn reopen(conn: &Connection, id: i64, next: Option<NaiveDateTime>) -> rusqli
         .optional()?
         .flatten();
     if let Some(s) = spawned {
-        conn.execute("DELETE FROM items WHERE id = ?1 AND done = 0", [s])?;
+        if conn.execute("DELETE FROM items WHERE id = ?1 AND done = 0", [s])? > 0 {
+            conn.execute("DELETE FROM subtasks WHERE item_id = ?1", [s])?;
+        }
     }
     conn.execute(
         "UPDATE items SET done = 0, done_at = NULL, next_remind_at = ?2, last_fired_at = NULL, spawned_id = NULL WHERE id = ?1",
@@ -571,6 +606,7 @@ pub fn range(conn: &Connection, start: &str, end: &str) -> rusqlite::Result<Vec<
 
 pub fn delete(conn: &Connection, id: i64) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM items WHERE id = ?1", [id])?;
+    conn.execute("DELETE FROM subtasks WHERE item_id = ?1", [id])?;
     Ok(())
 }
 
