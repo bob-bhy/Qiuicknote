@@ -4,7 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -58,12 +57,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          # 打 v 开头的标签时发布一个正式版本，软件会从这里检查更新
           args: ${{ matrix.args }}
-          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
-          releaseName: ${{ startsWith(github.ref, 'refs/tags/v') && format('随手记 {0}', github.ref_name) || '' }}
-          releaseBody: '打开软件后会自动提示更新；第一次安装请下载下面对应系统的安装包。'
-          releaseDraft: false
       - name: 在 Windows 上试跑
         if: matrix.name == 'windows'
         shell: pwsh
@@ -98,6 +92,26 @@ jobs:
           "$BIN" || true
           cat "$QUICKNOTE_SELFTEST"
           head -1 "$QUICKNOTE_SELFTEST" | grep -qx OK
+      # 合并到 main 时，如果这个版本号还没发布过，就发布一个正式版本；软件会从这里检查更新。
+      # 放在试跑之后：试跑不通过就不发布。改版本号见 README。
+      - name: 发布新版本
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="v$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          if [ '${{ matrix.name }}' = mac ]; then pattern='*/bundle/dmg/*.dmg'; else pattern='*/bundle/nsis/*-setup.exe'; fi
+          file=$(find src-tauri/target -path "$pattern" -type f | head -1)
+          name=$(basename "$file")
+          if gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null | grep -qxF "$name"; then
+            echo "$tag 已经发布过 $name，版本号没改就不重复发布"
+            exit 0
+          fi
+          # 两个系统同时打包，谁先到谁建版本，另一个直接上传
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --target "$GITHUB_SHA" --title "随手记 $tag" --notes-file release-notes.md || true
+          echo "上传 $file"
+          gh release upload "$tag" "$file" --clobber
       - name: 上传安装包
         uses: actions/upload-artifact@v4
         with:

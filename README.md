@@ -44,7 +44,7 @@ Windows 和 Mac 通用的随手记软件：按一下快捷键记一句话，AI �
 
 装好之后不用再来下载：软件启动后和每隔 6 小时会检查一次新版本，主窗口顶部出现「有新版本」时点「现在更新」，会自动下载、安装并重新打开（数据和设置都保留）。也可以在「设置 → 版本与更新」里手动检查。新版本只从本仓库的发布页下载，并核对文件大小和 SHA-256。
 
-**发布新版本**：把 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 里的版本号改大，推一个 `v版本号` 标签（例如 `v0.2.1`），GitHub Actions 会自动打包并发布。
+**发布新版本**：把 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 里的版本号改大，在 `release-notes.md` 写这一版的更新内容（会显示在软件的更新提示里），合并到 `main`。GitHub Actions 打包、在 Windows 和 Mac 上试跑通过后自动发布 `v版本号`。版本号没改就不会重复发布。
 
 安装包没有做苹果和微软的签名，第一次打开会有提示：
 
