@@ -41,7 +41,7 @@ function dayLabel(d) {
 }
 
 function fmtWhen(item) {
-  if (item.kind === 'none' || !item.due_at) return '稍后处理，不提醒';
+  if (item.kind === 'none' || !item.due_at) return '稍后处理';
   const d = parseDt(item.due_at);
   return `${dayLabel(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}${item.kind === 'deadline' ? ' 前' : ''}`;
 }
@@ -64,4 +64,76 @@ function toInputDt(s) {
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// ---------- 图标（线条图标，跟随文字颜色） ----------
+const ICONS = {
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/>',
+  upcoming: '<path d="M4 6.5h9M4 12h6M4 17.5h9"/><path d="M15.5 8.5L19.5 12l-4 3.5"/>',
+  calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M8 13.5h.01M12 13.5h.01M16 13.5h.01M8 17h.01M12 17h.01"/>',
+  inbox: '<path d="M21 12.5h-5.5l-1.8 2.8h-3.4l-1.8-2.8H3"/><path d="M6.2 5h11.6L21 12.5V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5.5z"/>',
+  layers: '<path d="M12 3.5l8.5 4.6L12 12.7 3.5 8.1z"/><path d="M3.5 12.2l8.5 4.6 8.5-4.6"/><path d="M3.5 16.2l8.5 4.6 8.5-4.6"/>',
+  checkCircle: '<circle cx="12" cy="12" r="8.5"/><path d="M8.3 12.4l2.5 2.5 5-5.2"/>',
+  settings: '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  pin: '<path d="M12 16.5V21"/><path d="M8.5 3.5h7l-1 5.5 3 3v2.5h-11V12l3-3z"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+  arrowRight: '<path d="M5 12h13M13 6.5l5.5 5.5-5.5 5.5"/>',
+  edit: '<path d="M4.5 19.5h4l10-10-4-4-10 10z"/><path d="M13 7l4 4"/>',
+  trash: '<path d="M4.5 7h15M10 11v6M14 11v6M6.5 7l.9 12.2a1.5 1.5 0 0 0 1.5 1.3h6.2a1.5 1.5 0 0 0 1.5-1.3L17.5 7M9.5 7V4.5h5V7"/>',
+  check: '<path d="M5.5 12.5l4 4 9-9"/>',
+  chevronLeft: '<path d="M14.5 6l-6 6 6 6"/>',
+  chevronRight: '<path d="M9.5 6l6 6-6 6"/>',
+  bell: '<path d="M6.5 9a5.5 5.5 0 1 1 11 0c0 6 2.5 7.5 2.5 7.5H4s2.5-1.5 2.5-7.5"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  sparkle: '<path d="M12 3.5l1.9 5 5 1.9-5 1.9-1.9 5-1.9-5-5-1.9 5-1.9z"/>',
+  up: '<path d="M12 19V5.5M6.5 11L12 5.5 17.5 11"/>',
+  down: '<path d="M12 5v13.5M6.5 13l5.5 5.5 5.5-5.5"/>',
+  undo: '<path d="M9 14L4.5 9.5 9 5"/><path d="M4.5 9.5h9a5.5 5.5 0 0 1 0 11H11"/>',
+  text: '<path d="M5 7h14M5 12h14M5 17h9"/>',
+  refresh: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>',
+};
+
+function icon(name, cls = '') {
+  return `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+}
+
+// 分类颜色：按顺序取
+const CAT_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444', '#06b6d4', '#ec4899', '#84cc16', '#f97316', '#64748b'];
+function catColor(i) {
+  return i < 0 ? '#9ca3af' : CAT_COLORS[i % CAT_COLORS.length];
+}
+
+function ymd(d) {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function startOfTomorrow() {
+  const n = new Date();
+  return new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1);
+}
+
+// 新记的待办会放在哪个视图
+function targetView(it) {
+  if (it.kind === 'none' || !it.due_at) return 'later';
+  return parseDt(it.due_at) < startOfTomorrow() ? 'today' : 'upcoming';
+}
+const VIEW_NAMES = { today: '今天', upcoming: '接下来', calendar: '日历', later: '稍后处理', all: '全部待办', done: '已完成' };
+
+// 分组标题：今天 / 明天 · 11月30日 周一 / 12月2日 周三
+function dayTitle(d) {
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diff = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - today) / 86400000);
+  const md = `${d.getFullYear() !== now.getFullYear() ? d.getFullYear() + '年' : ''}${d.getMonth() + 1}月${d.getDate()}日 ${WD[d.getDay()]}`;
+  if (diff === 0) return '今天 · ' + md;
+  if (diff === 1) return '明天 · ' + md;
+  if (diff === 2) return '后天 · ' + md;
+  return md;
+}
+
+// 输入时预览这句话会排到哪里
+function previewText(p) {
+  if (p.kind === 'none' || !p.due_at) return `${icon('inbox')}<span>放进「稍后处理」，不提醒</span>`;
+  return `${icon('clock')}<span>${esc(fmtWhen(p))}${p.kind === 'remind' ? ' 提醒' : ''} · 放进「${VIEW_NAMES[targetView(p)]}」</span>`;
 }

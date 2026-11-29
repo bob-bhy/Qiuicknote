@@ -30,16 +30,16 @@ async function refresh() {
     const od = isOverdue(it);
     return `<div class="rem" data-id="${it.id}">
       <div class="t">${esc(it.title)}</div>
-      <div class="w ${od ? 'overdue' : ''}">${esc(fmtWhen(it))}${od ? ' · ' + overdueText(it) : ''}</div>
+      <div class="w ${od ? 'overdue' : ''}">${icon('clock')}${esc(fmtWhen(it))}${od ? ' · ' + overdueText(it) : ''}</div>
       <div class="b">
-        <button class="primary" data-act="done">完成</button>
-        <button data-act="hour">1 小时后</button>
-        <button data-act="tomorrow">明天</button>
+        <button class="btn sm primary" data-act="done">${icon('check')}完成</button>
+        <button class="btn sm" data-act="hour">1 小时后</button>
+        <button class="btn sm" data-act="tomorrow">明天</button>
       </div>
     </div>`;
   }).join('');
   // 隐藏的窗口里量不准高度，按条数估算（标题超过一行的多留一行）
-  const h = 46 + items.reduce((sum, it) => sum + (it.title.length > 20 ? 116 : 94), 0);
+  const h = 52 + items.reduce((sum, it) => sum + (it.title.length > 18 ? 122 : 100), 0);
   invoke('fit_reminder', { height: h });
 }
 

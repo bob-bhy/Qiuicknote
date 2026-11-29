@@ -104,6 +104,52 @@ pub async fn organize(
     })
 }
 
+/// 取服务商的模型列表，去掉明显不是聊天用的（向量、语音、画图等）。
+pub async fn list_models(cfg: &ProviderCfg) -> Result<Vec<String>, String> {
+    if cfg.api_key.trim().is_empty() {
+        return Err("请先填写 API Key".into());
+    }
+    let url = format!("{}/models", cfg.base_url.trim().trim_end_matches('/'));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(&url)
+        .bearer_auth(cfg.api_key.trim())
+        .send()
+        .await
+        .map_err(|e| format!("连不上 AI 服务：{e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        let short: String = text.chars().take(200).collect();
+        return Err(format!("这家服务商不支持取模型列表，或 Key 不对（{status}）：{short}"));
+    }
+    Ok(model_ids(&text))
+}
+
+fn model_ids(json: &str) -> Vec<String> {
+    const SKIP: [&str; 12] =
+        ["embed", "tts", "whisper", "dall-e", "image", "audio", "moderation", "realtime", "transcribe", "rerank", "speech", "vision-exp"];
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let mut ids: Vec<String> = v["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["id"].as_str())
+        // Gemini 返回的是 models/xxx
+        .map(|id| id.trim_start_matches("models/").to_string())
+        .filter(|id| {
+            let l = id.to_lowercase();
+            !SKIP.iter().any(|k| l.contains(k))
+        })
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
 /// 把 AI 结果换成本地排期规则能用的格式。返回 (识别结果, AI 是否有把握)。
 pub fn to_parsed(out: &AiOut) -> (Parsed, bool) {
     let mut p = Parsed { deadline: out.time_kind == "deadline", idea: out.is_idea, ..Default::default() };
@@ -161,6 +207,15 @@ mod tests {
         let pl = plan(&p, parse_dt("2026-11-29 15:49").unwrap());
         assert_eq!(pl.due_at, parse_dt("2026-12-04 18:00"));
         assert_eq!(pl.next_remind_at, parse_dt("2026-12-03 09:00"));
+    }
+
+    #[test]
+    fn model_list_skips_non_chat_models() {
+        let ids = model_ids(
+            r#"{"data":[{"id":"gpt-6.2-sol"},{"id":"text-embedding-3-large"},{"id":"models/gemini-4-hydrogen"},{"id":"gpt-6-luna"},{"id":"tts-2"}]}"#,
+        );
+        assert_eq!(ids, ["gemini-4-hydrogen", "gpt-6-luna", "gpt-6.2-sol"]);
+        assert!(model_ids("not json").is_empty());
     }
 
     #[test]

@@ -7,8 +7,14 @@
 </head>
 <body class="capture">
   <div class="cap-box">
-    <input id="inp" autocomplete="off" spellcheck="false" placeholder="想到什么就记下来，比如：下周三给 GB-LC 报价" />
-    <div id="hint" class="cap-hint">回车保存 · Esc 取消</div>
+    <div class="cap-row">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+      <input id="inp" autocomplete="off" spellcheck="false" placeholder="想到什么就记下来，比如：下周三给 GB-LC 报价" />
+    </div>
+    <div class="cap-foot">
+      <span id="preview-cap"></span>
+      <span id="hint" class="cap-hint">回车保存 · Esc 取消</span>
+    </div>
   </div>
   <script src="util.js"></script>
   <script src="capture.js"></script>

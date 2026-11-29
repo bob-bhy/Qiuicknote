@@ -76,6 +76,13 @@ fn init(conn: &Connection) -> rusqlite::Result<()> {
         }
         conn.execute_batch("PRAGMA user_version = 1;")?;
     }
+    if version < 2 {
+        // 0.3.0：用户点标题改过的，AI 整理时不再覆盖标题
+        if conn.prepare("SELECT title_edited FROM items LIMIT 0").is_err() {
+            conn.execute_batch("ALTER TABLE items ADD COLUMN title_edited INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        conn.execute_batch("PRAGMA user_version = 2;")?;
+    }
     Ok(())
 }
 
@@ -131,7 +138,10 @@ fn query(conn: &Connection, sql: &str, args: Vec<String>) -> rusqlite::Result<Ve
     rows.collect()
 }
 
-/// 主窗口的列表。view: today / week / later / all / done / search
+/// 主窗口的列表。view: today / upcoming / later / all / done / search
+/// - today：今天到期的、已过期的，加上置顶的
+/// - upcoming（接下来）：所有有时间的待办，按时间排
+/// - later（稍后处理）：没有时间的待办
 pub fn list(
     conn: &Connection,
     view: &str,
@@ -141,7 +151,6 @@ pub fn list(
 ) -> rusqlite::Result<Vec<Item>> {
     let day0 = now.date().and_hms_opt(0, 0, 0).unwrap();
     let tomorrow = fmt_dt(day0 + Duration::days(1));
-    let week_end = fmt_dt(day0 + Duration::days(7));
     let mut where_: Vec<String> = Vec::new();
     let mut args: Vec<String> = Vec::new();
     let order;
@@ -150,17 +159,15 @@ pub fn list(
             // 置顶的事不管哪天都显示在今天最上面
             where_.push("done = 0 AND (pinned = 1 OR (kind != 'none' AND due_at < ?))".into());
             args.push(tomorrow);
-            order = "pinned DESC, due_at ASC";
+            order = "pinned DESC, COALESCE(due_at, '9999') ASC";
         }
-        "week" => {
-            where_.push("done = 0 AND kind != 'none' AND due_at < ?".into());
-            args.push(week_end);
-            order = "pinned DESC, due_at ASC";
+        "upcoming" | "week" => {
+            where_.push("done = 0 AND kind != 'none' AND due_at IS NOT NULL".into());
+            order = "due_at ASC, pinned DESC";
         }
         "later" => {
-            where_.push("done = 0 AND (kind = 'none' OR due_at >= ?)".into());
-            args.push(week_end);
-            order = "pinned DESC, COALESCE(due_at, '9999') ASC, created_at DESC";
+            where_.push("done = 0 AND (kind = 'none' OR due_at IS NULL)".into());
+            order = "pinned DESC, created_at DESC";
         }
         "done" => {
             where_.push("done = 1".into());
@@ -188,15 +195,33 @@ pub fn list(
     query(conn, &sql, args)
 }
 
-pub fn counts(conn: &Connection, now: NaiveDateTime) -> rusqlite::Result<(i64, i64)> {
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct Counts {
+    pub today: i64,
+    pub overdue: i64,
+    pub upcoming: i64,
+    pub later: i64,
+    /// 每个分类下没完成的条数
+    pub categories: std::collections::BTreeMap<String, i64>,
+}
+
+pub fn counts(conn: &Connection, now: NaiveDateTime) -> rusqlite::Result<Counts> {
     let day0 = now.date().and_hms_opt(0, 0, 0).unwrap();
     let tomorrow = fmt_dt(day0 + Duration::days(1));
-    let today: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at < ?1",
-        [tomorrow],
-        |r| r.get(0),
-    )?;
-    Ok((today, overdue_count(conn, now)?))
+    let one = |sql: &str, args: Vec<String>| -> rusqlite::Result<i64> {
+        conn.query_row(sql, params_from_iter(args), |r| r.get(0))
+    };
+    let mut st = conn.prepare("SELECT category, COUNT(*) FROM items WHERE done = 0 AND category != '' GROUP BY category")?;
+    let categories = st
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Counts {
+        today: one("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at < ?", vec![tomorrow])?,
+        overdue: overdue_count(conn, now)?,
+        upcoming: one("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at IS NOT NULL", vec![])?,
+        later: one("SELECT COUNT(*) FROM items WHERE done = 0 AND (kind = 'none' OR due_at IS NULL)", vec![])?,
+        categories,
+    })
 }
 
 pub fn overdue_count(conn: &Connection, now: NaiveDateTime) -> rusqlite::Result<i64> {
@@ -231,7 +256,7 @@ pub fn apply_ai(
     needs_review: bool,
 ) -> rusqlite::Result<()> {
     conn.execute(
-        "UPDATE items SET title = ?2, note = ?3, category = ?4, kind = ?5, due_at = ?6,
+        "UPDATE items SET title = CASE WHEN title_edited = 1 THEN title ELSE ?2 END, note = ?3, category = ?4, kind = ?5, due_at = ?6,
              next_remind_at = CASE WHEN last_fired_at IS NULL AND done = 0 THEN ?7 ELSE next_remind_at END,
              needs_review = ?8, ai_status = 'done'
          WHERE id = ?1 AND ai_status IN ('pending', 'failed', 'nokey')",
@@ -300,6 +325,31 @@ pub fn recent_corrections(conn: &Connection, limit: i64) -> rusqlite::Result<Vec
     let mut st = conn.prepare("SELECT raw, result FROM corrections ORDER BY id DESC LIMIT ?1")?;
     let rows = st.query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.collect()
+}
+
+/// 点标题直接改：只改标题，提醒时间不动。也记下来给 AI 当例子。
+pub fn set_title(conn: &Connection, id: i64, title: &str, now: NaiveDateTime) -> rusqlite::Result<()> {
+    conn.execute("UPDATE items SET title = ?2, title_edited = 1 WHERE id = ?1", params![id, title])?;
+    if let Some(it) = get(conn, id)? {
+        let result = serde_json::json!({ "title": it.title, "recorded_at": it.created_at });
+        conn.execute(
+            "INSERT INTO corrections (raw, result, created_at) VALUES (?1, ?2, ?3)",
+            params![it.raw, result.to_string(), fmt_dt(now)],
+        )?;
+    }
+    Ok(())
+}
+
+/// 分类改名：已有待办跟着改。
+pub fn rename_category(conn: &Connection, old: &str, new: &str) -> rusqlite::Result<()> {
+    conn.execute("UPDATE items SET category = ?2 WHERE category = ?1", params![old, new])?;
+    Ok(())
+}
+
+/// 删除分类：这个分类下的待办变成未分类。
+pub fn clear_category(conn: &Connection, name: &str) -> rusqlite::Result<()> {
+    conn.execute("UPDATE items SET category = '' WHERE category = ?1", params![name])?;
+    Ok(())
 }
 
 pub fn complete(conn: &Connection, id: i64, now: NaiveDateTime) -> rusqlite::Result<()> {
@@ -530,5 +580,53 @@ mod tests {
         insert(&c, "L-SLA-261126-FT 想法", "L-SLA-261126-FT", &p, t0).unwrap();
         assert_eq!(list(&c, "search", None, Some("261126"), t0).unwrap().len(), 1);
         assert_eq!(list(&c, "later", None, None, t0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upcoming_later_and_counts() {
+        let c = mem();
+        let t0 = parse_dt("2026-11-29 17:39").unwrap();
+        for raw in ["今天晚上8点发货", "AE-HPC 下周三提醒我跟进一下", "1月5号续约", "提醒我 L-SLA-261126-FT 得发货了"] {
+            let p = crate::timeparse::plan_with(&parse(raw, t0), t0, false);
+            insert(&c, raw, raw, &p, t0).unwrap();
+        }
+        let up = list(&c, "upcoming", None, None, t0).unwrap();
+        // 接下来：所有有时间的，不限 7 天，按时间排
+        assert_eq!(up.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(), ["今天晚上8点发货", "AE-HPC 下周三提醒我跟进一下", "1月5号续约"]);
+        let later = list(&c, "later", None, None, t0).unwrap();
+        assert_eq!(later.len(), 1);
+        assert_eq!(later[0].raw, "提醒我 L-SLA-261126-FT 得发货了");
+        let n = counts(&c, t0).unwrap();
+        assert_eq!((n.today, n.overdue, n.upcoming, n.later), (1, 0, 3, 1));
+    }
+
+    #[test]
+    fn title_edit_survives_ai() {
+        let c = mem();
+        let t0 = parse_dt("2026-11-29 15:49").unwrap();
+        let p = plan(&parse("下周三给 GB-LC 报价", t0), t0);
+        let id = insert(&c, "下周三给 GB-LC 报价", "下周三给 GB-LC 报价", &p, t0).unwrap();
+        set_title(&c, id, "GB-LC 报价", t0).unwrap();
+        // AI 晚到：时间和分类照常写入，标题保持用户改的
+        apply_ai(&c, id, "给 GB-LC 报价", "", "客户订单", &p, false).unwrap();
+        let it = get(&c, id).unwrap().unwrap();
+        assert_eq!(it.title, "GB-LC 报价");
+        assert_eq!(it.category, "客户订单");
+        assert_eq!(it.ai_status, "done");
+        assert_eq!(recent_corrections(&c, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn category_rename_and_delete() {
+        let c = mem();
+        let t0 = parse_dt("2026-11-29 15:49").unwrap();
+        let p = plan(&parse("下周三给 GB-LC 报价", t0), t0);
+        let id = insert(&c, "x", "x", &p, t0).unwrap();
+        c.execute("UPDATE items SET category = '客户订单' WHERE id = ?1", [id]).unwrap();
+        rename_category(&c, "客户订单", "订单").unwrap();
+        assert_eq!(get(&c, id).unwrap().unwrap().category, "订单");
+        assert_eq!(counts(&c, t0).unwrap().categories.get("订单"), Some(&1));
+        clear_category(&c, "订单").unwrap();
+        assert_eq!(get(&c, id).unwrap().unwrap().category, "");
     }
 }

@@ -7,25 +7,28 @@ Windows 和 Mac 通用的随手记软件：按一下快捷键记一句话，AI �
 - **记一条**：在任何地方按 `Ctrl+Shift+空格`（Mac 上是 `⌘+Shift+空格`），弹出输入框，打一句话按回车。例如：
   - `GB-LC 这个客户记得要下周三给报价` → 下周三 9:00 提醒
   - `周五前给王总报价` → 截止周五 18:00，周四 9:00 先提醒一次
-  - `提醒我 L-SLA-261126-FT 得发货了` → 没说时间，今天 17:00 提醒（过了 17:00 就是明天 9:00），卡片标黄提醒你确认
+  - `提醒我 L-SLA-261126-FT 得发货了` → 没说时间，放进「稍后处理」，想好时间再设置（设置里可以改成「今天 17:00 提醒」）
   - `研究一下这个 AI 报价工具` → 只是想法，放进「稍后处理」，不提醒
+- **输入时预览**：边输入边显示会排到哪天几点；回车记完会跳到这条所在的位置并高亮。
 - **刚复制的内容**：10 秒内复制过的文字，按快捷键时会自动填进输入框。
 - **提醒**：到点后屏幕右下角弹出提醒，三个按钮：完成 / 1 小时后 / 明天。不处理的话每 2 小时再提醒一次（晚上 8 点到早上 9 点不打扰）。电脑关机时错过的提醒，开机后马上补上。
-- **主窗口**：今天 / 未来 7 天 / 稍后处理 / 全部待办 / 已完成，按分类查看，按单号搜索。点托盘（菜单栏）图标打开。
+- **主窗口**：今天 / 接下来（以后所有有时间的待办，按日期排）/ 日历 / 稍后处理 / 全部待办 / 已完成，按分类查看，按单号搜索。点托盘（菜单栏）图标打开。
+- **修改**：点标题直接改标题；点时间改时间和分类（有「明天 9:00」「下周一 9:00」等快捷按钮）；鼠标移到一条上可以置顶、推到明天、删除。
+- **分类**：左边栏「分类」旁点 + 添加；鼠标移到分类上可以改名、删除；设置里还能调整顺序。改名后已有的待办跟着改。
 
 ## 设置 AI
 
 打开主窗口 → 左下角「设置」→ 选服务商，粘贴 API Key → 点「用例句测试」→ 保存。
 
-| 服务商 | 申请 API Key | 默认模型 |
-| --- | --- | --- |
-| DeepSeek | https://platform.deepseek.com/api_keys | deepseek-chat |
-| 通义千问（阿里云百炼） | https://bailian.console.aliyun.com/ | qwen-plus |
-| 智谱 GLM | https://open.bigmodel.cn/usercenter/apikeys | glm-4-flash |
-| OpenAI | https://platform.openai.com/api-keys | gpt-4o-mini |
-| Google Gemini | https://aistudio.google.com/apikey | gemini-2.0-flash |
+| 服务商 | 申请 API Key | 默认模型（快、便宜） | 最强 |
+| --- | --- | --- | --- |
+| DeepSeek | https://platform.deepseek.com/api_keys | deepseek-flash | deepseek-v4-pro |
+| 通义千问（阿里云百炼） | https://bailian.console.aliyun.com/ | qwen3.8-flash | qwen4-max |
+| 智谱 GLM | https://open.bigmodel.cn/usercenter/apikeys | glm-5.3-flash | glm-5.3 |
+| OpenAI | https://platform.openai.com/api-keys | gpt-6.2-sol | gpt-6.2-astra |
+| Google Gemini | https://aistudio.google.com/apikey | gemini-4-hydrogen | gemini-4-carbon |
 
-可以再选一个「备用」服务商，主的调不通时自动换。模型名可以在设置里改成各家更新的模型。没设置 AI 时也能用，只是按本地规则识别时间，标题就是原话。
+（2026 年 11 月各家的最新模型。）整理一句话用默认的快模型就够了。各家出了新模型时，在设置里点「获取模型列表」直接从服务商那里选，不用等软件更新。可以再选一个「备用」服务商，主的调不通时自动换。没设置 AI 时也能用，只是按本地规则识别时间，标题就是原话。
 
 你手动改过的标题、分类、时间会作为例子带给 AI，用得越久整理得越准。
 
