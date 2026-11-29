@@ -9,8 +9,12 @@ const VIEWS = [
   ['all', '全部待办', 'layers'],
   ['done', '已完成', 'checkCircle'],
 ];
+function greeting() {
+  const h = new Date().getHours();
+  return h < 5 ? '夜深了，早点休息' : h < 11 ? '早上好' : h < 13 ? '中午好' : h < 18 ? '下午好' : '晚上好';
+}
 const SUBTITLE = {
-  today: () => { const d = new Date(); return `${d.getMonth() + 1}月${d.getDate()}日 ${WD[d.getDay()]}`; },
+  today: () => { const d = new Date(); return `${d.getMonth() + 1}月${d.getDate()}日 ${WD[d.getDay()]} · ${greeting()}`; },
   upcoming: () => '以后所有有时间的待办，按日期排好',
   later: () => '没写时间的待办都在这里，想好时间再设置',
   all: () => '所有没完成的待办',
@@ -45,6 +49,7 @@ const state = {
   catEdit: null, catAdding: false, catConfirmDel: null,
   update: null, updating: false, updateMsg: '', hotkeyError: null,
   calMonth: null, calSel: null, models: {},
+  stats: null, heatMode: 'created', justCleared: false, todayLeft: null,
 };
 const $ = (id) => document.getElementById(id);
 const listEl = $('list');
@@ -59,18 +64,93 @@ function hasKey() {
 }
 const catIndex = (c) => state.settings.categories.indexOf(c);
 
+// 底部提示气泡。opt.action = { label, fn } 时多一个按钮（比如「撤销」），opt.icon 换图标
 let toastTimer;
-function toast(text, err = false) {
+let toastAction = null;
+function toast(text, err = false, opt = {}) {
   const t = $('toast');
-  t.className = 'toast' + (err ? ' err' : '');
-  t.innerHTML = icon(err ? 'bell' : 'check') + `<span>${esc(text)}</span>`;
+  t.className = 'toast' + (err ? ' err' : '') + (opt.icon ? ' ' + opt.icon : '');
+  t.innerHTML = icon(err ? 'bell' : opt.icon || 'check') + `<span>${esc(text)}</span>` +
+    (opt.action ? `<button class="toast-btn">${esc(opt.action.label)}</button>` : '');
+  toastAction = opt.action || null;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.add('hidden'), err ? 4000 : 2600);
+  toastTimer = setTimeout(() => { t.classList.add('hidden'); toastAction = null; }, err ? 4000 : opt.action ? 5000 : 2600);
+}
+$('toast').addEventListener('click', async (e) => {
+  if (!e.target.closest('.toast-btn') || !toastAction) return;
+  const a = toastAction;
+  toastAction = null;
+  $('toast').classList.add('hidden');
+  try { await a.fn(); } catch (err) { toast(String(err), true); }
+});
+
+// ---------- 记录热力图 ----------
+const HEAT_WEEKS = 53;
+// 热力图从哪天开始：往前数 52 周的那个周一
+function heatStart() {
+  const n = new Date();
+  return ymd(new Date(n.getFullYear(), n.getMonth(), n.getDate() - ((n.getDay() + 6) % 7) - 7 * (HEAT_WEEKS - 1)));
+}
+// 取最近 W 周，按列（每列一周，周一到周日）排好；这周还没到的日子是 null
+function heatWeeks(days, W) {
+  const t = (new Date().getDay() + 6) % 7;
+  const n = (W - 1) * 7 + t + 1;
+  const list = days.slice(-n);
+  while (list.length < n) list.unshift(null);
+  for (let i = t + 1; i < 7; i++) list.push(undefined);
+  return list;
+}
+const heatLevel = (n) => (n <= 0 ? 0 : n === 1 ? 1 : n <= 3 ? 2 : n <= 6 ? 3 : 4);
+function heatCells(list, mode) {
+  const today = ymd(new Date());
+  return list.map((d) => {
+    if (d === undefined) return '<i class="hc f"></i>';
+    if (d === null) return '<i class="hc"></i>';
+    const v = mode === 'done' ? d.done : d.created;
+    return `<i class="hc l${heatLevel(v)}${d.date === today ? ' today' : ''}" data-d="${d.date}" data-c="${d.created}" data-n="${d.done}"></i>`;
+  }).join('');
+}
+function heatTipText(el) {
+  const d = parseDt(el.dataset.d + ' 00:00:00');
+  const c = Number(el.dataset.c);
+  const n = Number(el.dataset.n);
+  const day = `${d.getMonth() + 1}月${d.getDate()}日 ${WD[d.getDay()]}`;
+  if (!c && !n) return `${day} · 没有记录`;
+  return `${day} · 记了 ${c} 条${n ? `，完成 ${n} 件` : ''}`;
+}
+// 鼠标移到格子上显示这天的数字
+const tip = document.createElement('div');
+tip.className = 'tip hidden';
+document.body.appendChild(tip);
+document.addEventListener('mouseover', (e) => {
+  const el = e.target.closest && e.target.closest('.hc[data-d]');
+  if (!el) { tip.classList.add('hidden'); return; }
+  tip.textContent = heatTipText(el);
+  tip.classList.remove('hidden');
+  const r = el.getBoundingClientRect();
+  const w = tip.offsetWidth;
+  const x = Math.max(6, Math.min(window.innerWidth - w - 6, r.left + r.width / 2 - w / 2));
+  const y = r.top - tip.offsetHeight - 6;
+  tip.style.left = x + 'px';
+  tip.style.top = (y < 4 ? r.bottom + 6 : y) + 'px';
+});
+
+// 左边栏底部的小卡片：连续天数 + 最近 18 周热力图，点开是「回顾」。今天还没记时多一行提醒
+function streakCard(s) {
+  if (!s) return '';
+  const head = s.streak ? `连续记录 <b>${s.streak}</b> 天` : '还没有连续记录';
+  const nudge = s.recorded_today ? '' : `<div class="ft">${s.streak ? '今天还没记，记一条保持连续' : '今天记一条，开始连续记录'}</div>`;
+  return `<div class="streak-card ${state.view === 'review' && !state.query ? 'active' : ''}" data-view="review" title="本周记了 ${s.week_created} 条 · 点开看回顾">
+    <div class="st">${icon('flame', 'flame' + (s.recorded_today ? ' hot' : ''))}<span class="grow">${head}</span>${icon('chevronRight', 'go')}</div>
+    <div class="heat side-heat">${heatCells(heatWeeks(s.days, 18), 'created')}</div>${nudge}
+  </div>`;
 }
 
 // ---------- 侧边栏 ----------
 async function renderSide() {
-  const c = (state.counts = await invoke('counts'));
+  const [c, s] = await Promise.all([invoke('counts'), invoke('stats', { start: heatStart() })]);
+  state.counts = c;
+  state.stats = s;
   const num = { today: c.today, upcoming: c.upcoming, later: c.later };
   const isActive = (k) => (state.view === k && !state.category && !state.query ? 'active' : '');
   let h = `<div class="brand"><div class="logo">${icon('check')}</div><span>随手记</span></div>`;
@@ -99,6 +179,7 @@ async function renderSide() {
     h += `<div class="nav editing"><i class="dot" style="--c:${catColor(state.settings.categories.length)}"></i><input class="cat-input" data-old="" placeholder="新分类，回车保存" maxlength="12" /></div>`;
   }
   h += '<div class="spacer"></div>';
+  h += streakCard(state.stats);
   h += `<div class="nav ${isActive('settings')}" data-view="settings">${icon('settings')}<span class="label">设置</span></div>`;
   sideEl.innerHTML = h;
   const ci = sideEl.querySelector('.cat-input');
@@ -121,7 +202,7 @@ function go(view, category = '') {
 sideEl.addEventListener('click', async (e) => {
   const a = e.target.closest('[data-cat-act]');
   if (a) return catAction(a.dataset.catAct, a.dataset.cat);
-  const n = e.target.closest('.nav[data-view], .nav[data-cat]');
+  const n = e.target.closest('[data-view], .nav[data-cat]');
   if (!n) return;
   if (n.dataset.cat !== undefined) go('all', n.dataset.cat);
   else go(n.dataset.view);
@@ -178,6 +259,7 @@ function renderHead() {
   else if (state.category) { title = `<i class="dot" style="--c:${catColor(catIndex(state.category))}"></i>${esc(state.category)}`; sub = '这个分类下没完成的待办'; }
   else if (state.view === 'settings') { title = '设置'; }
   else if (state.view === 'calendar') { title = '日历'; }
+  else if (state.view === 'review') { title = '回顾'; sub = '每天随手记一点，事情就不会漏'; }
   else { title = VIEW_NAMES[state.view]; sub = SUBTITLE[state.view] ? SUBTITLE[state.view]() : ''; }
   let extra = '';
   if (state.view === 'calendar' && !state.query) {
@@ -188,8 +270,22 @@ function renderHead() {
       <button class="icon-btn" data-act="cal-prev" title="上个月">${icon('chevronLeft')}</button>
       <button class="icon-btn" data-act="cal-next" title="下个月">${icon('chevronRight')}</button></div>`;
   }
+  if (state.view === 'today' && !state.query && !state.category && state.counts && state.todayLeft != null) extra = todayProgress(state.counts.done_today, state.todayLeft);
   headEl.innerHTML = `<h1>${title}</h1>${sub ? `<span class="sub">${sub}</span>` : ''}${extra}`;
-  $('composer').classList.toggle('hidden', state.view === 'settings' || state.view === 'done');
+  $('composer').classList.toggle('hidden', ['settings', 'done', 'review'].includes(state.view) && !state.query);
+}
+
+// 「今天」右上角：今天完成了几件、还剩几件
+// done：今天完成了几件；left：「今天」列表里还剩几件（含置顶）
+function todayProgress(done, left) {
+  const total = done + left;
+  if (!total) return '';
+  const p = done / total;
+  const L = 2 * Math.PI * 8;
+  const tipText = left ? `今天完成了 ${done} 件，还剩 ${left} 件` : `今天的 ${done} 件都完成了`;
+  return `<div class="spacer"></div><div class="progress" title="${tipText}">
+    <svg viewBox="0 0 20 20"><circle class="bg" cx="10" cy="10" r="8"/><circle class="fg" cx="10" cy="10" r="8" stroke-dasharray="${(p * L).toFixed(2)} ${L.toFixed(2)}"/></svg>
+    <span>已完成 <b>${done}</b>${left ? ` · 还剩 ${left}` : ' · 全部做完'}</span></div>`;
 }
 
 // ---------- 列表 ----------
@@ -310,7 +406,26 @@ function todayGroups(items) {
   return h;
 }
 
+// 今天的事都做完了：打个勾，刚做完最后一件时撒点彩纸
+function cheerState() {
+  const c = state.counts;
+  const s = state.stats;
+  let confetti = '';
+  if (state.justCleared) {
+    state.justCleared = false;
+    confetti = '<div class="confetti">' + Array.from({ length: 26 }, (_, i) => {
+      const a = (i / 26) * Math.PI * 2 + Math.random() * 0.4;
+      const r = 70 + Math.random() * 70;
+      return `<i style="--x:${(Math.cos(a) * r).toFixed(0)}px;--y:${(Math.sin(a) * r - 30).toFixed(0)}px;--r:${(Math.random() * 540 - 270).toFixed(0)}deg;--c:${CAT_COLORS[i % 8]};--d:${(0.7 + Math.random() * 0.5).toFixed(2)}s"></i>`;
+    }).join('') + '</div>';
+  }
+  const streak = s && s.recorded_today && s.streak > 1 ? ` · 连续记录 ${s.streak} 天` : '';
+  return `<div class="empty cheer"><div class="cheer-mark">${confetti}${icon('check')}</div>
+    <div class="t1">今天的事都做完了</div><div>今天完成了 ${c.done_today} 件${streak}</div></div>`;
+}
+
 function emptyState() {
+  if (state.view === 'today' && !state.query && !state.category && state.counts && state.counts.done_today > 0) return cheerState();
   const e = {
     today: ['sun', '今天没有要做的事', '在上面记一条，或在任何地方按快捷键随手记'],
     upcoming: ['upcoming', '还没有排了时间的待办', '记的时候说上时间，比如「下周三给 GB-LC 报价」'],
@@ -339,8 +454,13 @@ async function renderList() {
   renderHead();
   if (state.view === 'settings') return renderSettings();
   if (state.view === 'calendar' && !state.query) return renderCalendar();
+  if (state.view === 'review' && !state.query) return renderReview();
   const view = state.query ? 'search' : state.view;
   const items = await invoke('list_items', { view, category: state.category || null, query: state.query || null });
+  if (view === 'today' && !state.category) {
+    state.todayLeft = items.length;
+    renderHead();
+  }
   let h = banners();
   if (!items.length) h += emptyState();
   else if (view === 'today' && !state.category) h += todayGroups(items);
@@ -383,11 +503,12 @@ document.querySelector('.page').addEventListener('click', async (e) => {
   }
   if (act === 'cal-today') { state.calMonth = null; state.calSel = null; await renderCalendar(); return renderHead(); }
   if (act === 'cal-day') { state.calSel = btn.dataset.date; updatePreview(); return renderCalendar(); }
+  if (act === 'heat-mode') { state.heatMode = btn.dataset.mode; return renderReview(); }
   const itemEl = btn.closest('.item');
   if (!itemEl) return;
   const id = Number(itemEl.dataset.id);
   try {
-    if (act === 'done') { await invoke('complete_item', { id }); toast('完成了'); }
+    if (act === 'done') return completeItem(itemEl, id);
     else if (act === 'reopen') await invoke('reopen_item', { id });
     else if (act === 'tomorrow') { await invoke('snooze_item', { id, mode: 'tomorrow' }); toast('已推到明天'); }
     else if (act === 'pin') await invoke('toggle_pin', { id });
@@ -421,6 +542,35 @@ document.querySelector('.page').addEventListener('click', async (e) => {
     toast(String(err), true);
   }
 });
+
+// 打勾：先播放完成的动画，再真正完成；提示里可以撤销
+async function completeItem(itemEl, id) {
+  if (itemEl.classList.contains('completing')) return;
+  const last = state.view === 'today' && !state.category && !state.query && listEl.querySelectorAll('.item:not(.done)').length === 1;
+  itemEl.classList.add('completing');
+  await new Promise((r) => setTimeout(r, 420));
+  // 完成后后台会通知刷新列表；彩纸标记要在那之前设好
+  state.justCleared = last;
+  try {
+    await invoke('complete_item', { id });
+  } catch (err) {
+    state.justCleared = false;
+    itemEl.classList.remove('completing');
+    return toast(String(err), true);
+  }
+  const c = await invoke('counts');
+  toast(last ? '今天的事都做完了' : `完成了 · 今天第 ${c.done_today} 件`, false, {
+    action: {
+      label: '撤销',
+      fn: async () => {
+        state.justCleared = false;
+        state.flashId = id;
+        await invoke('reopen_item', { id });
+        setTimeout(() => { if (state.flashId === id) state.flashId = null; }, 2000);
+      },
+    },
+  });
+}
 
 // 点标题直接改：回车或点别处保存，Esc 取消
 async function commitTitle(input, cancel) {
@@ -460,9 +610,11 @@ quick.addEventListener('keydown', async (e) => {
   if (!v) return;
   quick.value = '';
   previewEl.innerHTML = '';
+  nextExample();
+  const before = state.stats;
   try {
     const it = await invoke('add_item', { raw: v, onDate: state.view === 'calendar' ? state.calSel : null });
-    await showNewItem(it);
+    await showNewItem(it, before);
   } catch (err) {
     quick.value = v;
     toast(String(err), true);
@@ -470,7 +622,7 @@ quick.addEventListener('keydown', async (e) => {
 });
 
 // 记完以后跳到这条所在的视图，并高亮一下
-async function showNewItem(it) {
+async function showNewItem(it, before) {
   const tv = targetView(it);
   state.flashId = it.id;
   if (state.view === 'calendar' && it.due_at && it.kind !== 'none') {
@@ -483,9 +635,38 @@ async function showNewItem(it) {
     state.query = '';
     $('search').value = '';
   }
-  toast(`已记到「${VIEW_NAMES[tv]}」${it.kind !== 'none' && it.due_at ? ' · ' + fmtWhen(it) : ''}`);
   await refresh();
+  const msg = `已记到「${VIEW_NAMES[tv]}」${it.kind !== 'none' && it.due_at ? ' · ' + fmtWhen(it) : ''}`;
+  const cheer = recordCheer(before, state.stats);
+  toast(cheer ? cheer.text : msg, false, cheer ? { icon: cheer.icon } : {});
   setTimeout(() => { if (state.flashId === it.id) state.flashId = null; }, 2200);
+}
+
+// 记到整数条、或今天第一条接上了连续记录时，提示一下
+const TOTAL_MILESTONES = [10, 50, 100, 200, 300, 500, 1000, 2000, 5000];
+function recordCheer(b, a) {
+  if (!a) return null;
+  if (TOTAL_MILESTONES.includes(a.total_created)) return { icon: 'award', text: `这是你记的第 ${a.total_created} 条，继续保持` };
+  if (b && !b.recorded_today && a.recorded_today) {
+    return a.streak >= 2
+      ? { icon: 'flame', text: `今天第一条 · 已经连续记录 ${a.streak} 天` }
+      : { icon: 'flame', text: '今天第一条 · 明天再记一条就是连续 2 天' };
+  }
+  return null;
+}
+
+// 输入框里的例句，每记一条换一个
+const EXAMPLES = [
+  '记一条，比如：下周三给 GB-LC 报价',
+  '记一条，比如：明天上午 10 点跟进 IL-SLA',
+  '记一条，比如：周五前 L-SLA-261126-FT 要发货',
+  '记一条，比如：月底前整理服务器报价单',
+  '记一条，比如：后天下午 3 点和客户开会',
+];
+let exampleIdx = 0;
+function nextExample() {
+  exampleIdx = (exampleIdx + 1) % EXAMPLES.length;
+  quick.placeholder = EXAMPLES[exampleIdx];
 }
 
 let searchTimer;
@@ -493,11 +674,39 @@ $('search').addEventListener('input', (e) => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
     state.query = e.target.value.trim();
-    if (state.view === 'settings' || state.view === 'calendar') state.view = 'all';
+    if (['settings', 'calendar', 'review'].includes(state.view)) state.view = 'all';
     state.editing = null;
     state.titleEdit = null;
     refresh();
   }, 250);
+});
+
+// ---------- 键盘 ----------
+// / 或 Ctrl+N（Mac 是 ⌘N）：开始记一条；Ctrl+F：搜索；在搜索框里按 Esc：清空
+document.addEventListener('keydown', (e) => {
+  const mod = e.ctrlKey || e.metaKey;
+  const typing = e.target.closest && e.target.closest('input, textarea, select, [contenteditable]');
+  const key = e.key.toLowerCase();
+  if ((e.key === '/' && !typing && !mod) || (mod && key === 'n' && !e.shiftKey && !e.altKey)) {
+    e.preventDefault();
+    if ($('composer').classList.contains('hidden')) go('today').then(() => quick.focus());
+    else quick.focus();
+  } else if (mod && key === 'f' && !e.shiftKey && !e.altKey) {
+    e.preventDefault();
+    $('search').focus();
+    $('search').select();
+  } else if (e.key === 'Escape' && e.target.id === 'search') {
+    if (e.target.value) {
+      e.target.value = '';
+      state.query = '';
+      refresh();
+    }
+    e.target.blur();
+  } else if (e.key === 'Escape' && e.target === quick) {
+    quick.value = '';
+    previewEl.innerHTML = '';
+    quick.blur();
+  }
 });
 
 // ---------- 设置 ----------
@@ -555,6 +764,7 @@ function renderSettings() {
       <h3>${icon('settings')}快捷键与启动</h3>
       <div class="row"><label>记录快捷键</label><input id="s-hotkey" value="${esc(draft.hotkey)}" /></div>
       <p class="help" style="margin:-4px 0 10px 106px">例如 CommandOrControl+Shift+Space、Alt+Space。CommandOrControl 在 Mac 上是 ⌘，在 Windows 上是 Ctrl。</p>
+      <div class="row"><label>主窗口里</label><div class="keys"><span><span class="kbd">/</span> 或 <span class="kbd">${IS_MAC ? '⌘' : 'Ctrl'} N</span> 记一条</span><span><span class="kbd">${IS_MAC ? '⌘' : 'Ctrl'} F</span> 搜索</span><span><span class="kbd">Esc</span> 取消</span></div></div>
       <div class="row"><label>开机启动</label><label class="switch-row"><input id="s-auto" type="checkbox" ${draft.autostart ? 'checked' : ''} />开机后自动在后台运行</label></div>
     </section>
     <section>
@@ -679,6 +889,107 @@ listEl.addEventListener('keydown', (e) => {
   if (state.view !== 'settings' || e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
   if (e.target.id === 's-cat-new' && e.target.value.trim()) catChanged(invoke('add_category', { name: e.target.value.trim() }));
   else if (e.target.classList.contains('s-cat')) e.target.blur();
+});
+
+// ---------- 回顾 ----------
+const MILESTONES = { streak: [3, 7, 30, 100], total: [10, 100, 500, 1000] };
+
+async function renderReview() {
+  const s = (state.stats = await invoke('stats', { start: heatStart() }));
+  const days = s.days;
+  const t = (new Date().getDay() + 6) % 7;
+  const sum = (a, k) => a.reduce((x, d) => x + d[k], 0);
+  const lastWeek = days.slice(-(t + 8), -(t + 1));
+  const doneToday = days.length ? days[days.length - 1].done : 0;
+  const tile = (ic, label, value, unit, sub, cls = '') =>
+    `<div class="tile ${cls}"><div class="tl">${icon(ic)}${label}</div><div class="tv">${value}<small>${unit}</small></div><div class="ts">${sub}</div></div>`;
+  const streakSub = s.recorded_today
+    ? (s.streak >= s.best_streak && s.streak > 1 ? '这是你最长的一次' : `最长 ${s.best_streak} 天`)
+    : s.streak ? `今天记一条就是 ${s.streak + 1} 天` : '今天记一条，开始连续记录';
+  const rate = s.on_time_rate == null ? '—' : Math.round(s.on_time_rate * 100);
+  let h = '<div class="tiles">' +
+    tile('flame', '连续记录', s.streak, '天', streakSub, s.recorded_today ? 'hot' : '') +
+    tile('edit', '本周记录', s.week_created, '条', `上周 ${sum(lastWeek, 'created')} 条`) +
+    tile('checkCircle', '本周完成', s.week_done, '件', `今天完成 ${doneToday} 件`) +
+    tile('clock', '按时完成', rate, s.on_time_rate == null ? '' : '%', s.on_time_rate == null ? '最近 30 天还没有数据' : '最近 30 天') +
+    '</div>';
+
+  // 热力图：格子大小固定，宽度能放几周就放几周
+  const avail = listEl.clientWidth - 40 - 28;
+  const W = Math.max(12, Math.min(HEAT_WEEKS, Math.floor((avail + 4) / 19)));
+  const list = heatWeeks(days, W);
+  const mode = state.heatMode;
+  const shown = list.filter(Boolean);
+  const total = sum(shown, mode === 'done' ? 'done' : 'created');
+  const activeDays = shown.filter((d) => (mode === 'done' ? d.done : d.created) > 0).length;
+  let months = '';
+  let lastCol = -9;
+  for (let w = 0; w < W; w++) {
+    const col = list.slice(w * 7, w * 7 + 7).filter(Boolean);
+    if (!col.length) continue;
+    const first = col.find((d) => d.date.slice(8) === '01') || (w === 0 ? col[0] : null);
+    if (!first || w - lastCol < 3) continue;
+    const m = Number(first.date.slice(5, 7));
+    months += `<span style="grid-column:${w + 1} / span ${Math.min(3, W - w)}">${m === 1 ? first.date.slice(0, 4) + '年' : ''}${m}月</span>`;
+    lastCol = w;
+  }
+  const verb = mode === 'done' ? '完成' : '记';
+  h += `<div class="card heat-card">
+    <div class="card-head"><h3>${verb === '记' ? '记录' : '完成'}热力图</h3>
+      <span class="sub">最近 ${W} 周有 ${activeDays} 天${verb === '记' ? '记了' : '完成了'}待办，一共 ${total} ${verb === '记' ? '条' : '件'}</span>
+      <div class="spacer"></div>
+      <div class="seg"><button class="${mode === 'created' ? 'on' : ''}" data-act="heat-mode" data-mode="created">记录</button><button class="${mode === 'done' ? 'on' : ''}" data-act="heat-mode" data-mode="done">完成</button></div></div>
+    <div class="heat-grid" style="--w:${W}">
+      <div></div><div class="heat-months">${months}</div>
+      <div class="heat-wd"><span></span><span>一</span><span></span><span>三</span><span></span><span>五</span><span></span></div>
+      <div class="heat big">${heatCells(list, mode)}</div>
+    </div>
+    <div class="heat-foot"><span>每格是一天，鼠标移到格子上看那天${verb}了几${verb === '记' ? '条' : '件'}</span><div class="spacer"></div>
+      <span>少</span>${[0, 1, 2, 3, 4].map((l) => `<i class="hc l${l}"></i>`).join('')}<span>多</span></div>
+  </div>`;
+
+  // 分类分布
+  const cats = s.categories;
+  const max = cats.length ? cats[0][1] : 0;
+  const catTotal = cats.reduce((x, c) => x + c[1], 0);
+  h += `<div class="card">
+    <div class="card-head"><h3>最近 30 天记了什么</h3><span class="sub">${catTotal ? `${catTotal} 条有分类` : ''}</span></div>
+    ${cats.length ? cats.map(([name, n]) => `<div class="bar-row">
+      <span class="bl"><i class="dot" style="--c:${catColor(catIndex(name))}"></i>${esc(name)}</span>
+      <span class="track"><i style="width:${Math.max(3, (n / max) * 100).toFixed(1)}%;--c:${catColor(catIndex(name))}"></i></span>
+      <span class="bv">${n}</span></div>`).join('') : '<div class="muted small">最近 30 天还没有分好类的待办。设置好 AI 后，记下的话会自动分类。</div>'}
+  </div>`;
+
+  // 里程碑：连续记录（按最长一次算）和累计记录各 4 个，下一个没达成的显示进度
+  const msVal = { streak: s.best_streak, total: s.total_created };
+  const msUnit = { streak: '天', total: '条' };
+  const all = Object.values(MILESTONES).flat().length;
+  const got = Object.entries(MILESTONES).reduce((x, [k, list]) => x + list.filter((n) => msVal[k] >= n).length, 0);
+  const nexts = Object.entries(MILESTONES).map(([k, list]) => [k, list.find((n) => msVal[k] < n)]).filter(([, n]) => n);
+  const nextText = nexts.length
+    ? '下一个：' + nexts.map(([k, n]) => `${k === 'streak' ? '连续' : '记满'} ${n} ${msUnit[k]}（还差 ${n - msVal[k]}）`).join('、')
+    : '全部达成了';
+  h += `<div class="card"><div class="card-head"><h3>里程碑</h3><span class="sub">已达成 ${got} / ${all} · ${nextText}</span></div>` +
+    Object.entries(MILESTONES).map(([k, list]) => {
+      const v = msVal[k];
+      const next = list.find((n) => v < n);
+      return `<div class="ms-row"><span class="ms-label">${k === 'streak' ? '连续记录' : '累计记录'}</span><div class="badges">` +
+        list.map((n) => {
+          const ok = v >= n;
+          const bar = n === next ? `<i class="bp" style="width:${((v / n) * 100).toFixed(1)}%"></i>` : '';
+          const t = ok ? '已达成' : `现在 ${v} ${msUnit[k]}，还差 ${n - v} ${msUnit[k]}`;
+          return `<div class="badge ${ok ? 'ok' : ''} ${k}" title="${t}">${icon(k === 'streak' ? 'flame' : 'award')}<span>${n} ${msUnit[k]}</span>${bar}</div>`;
+        }).join('') + '</div></div>';
+    }).join('') + '</div>';
+
+  h += `<p class="foot-note">一共记了 ${s.total_created} 条，完成了 ${s.total_done} 件。最长连续记录 ${s.best_streak} 天。</p>`;
+  listEl.innerHTML = h;
+}
+
+let resizeTimer;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if (state.view === 'review' && !state.query) renderReview(); }, 150);
 });
 
 // ---------- 日历 ----------

@@ -292,6 +292,14 @@ fn counts(st: State<AppState>) -> R<db::Counts> {
     db::counts(&db, now()).map_err(es)
 }
 
+/// 「回顾」页和左边栏热力图的统计。start：热力图从哪天开始（YYYY-MM-DD）。
+#[tauri::command]
+fn stats(st: State<AppState>, start: String) -> R<db::Stats> {
+    let start = NaiveDate::parse_from_str(&start, "%Y-%m-%d").map_err(es)?;
+    let db = st.db.lock().unwrap();
+    db::stats(&db, start, now()).map_err(es)
+}
+
 /// 输入时预览：这句话会被排到什么时候（本地规则，AI 整理后可能再调整）。
 #[derive(Serialize)]
 struct Preview {
@@ -814,6 +822,7 @@ pub fn run() {
             test_ai,
             list_models,
             preview_item,
+            stats,
             rename_item,
             add_category,
             rename_category,

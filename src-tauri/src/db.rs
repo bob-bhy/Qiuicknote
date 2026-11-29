@@ -1,7 +1,7 @@
 //! 本地 SQLite 存储。所有时间都是本机本地时间，格式 `YYYY-MM-DD HH:MM:SS`。
 
 use crate::timeparse::{fmt_dt, Kind, Plan};
-use chrono::{Duration, NaiveDateTime};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 use serde::Serialize;
 use std::path::Path;
@@ -197,6 +197,8 @@ pub fn list(
 
 #[derive(Debug, Default, Serialize, PartialEq)]
 pub struct Counts {
+    /// 今天已经完成的条数
+    pub done_today: i64,
     pub today: i64,
     pub overdue: i64,
     pub upcoming: i64,
@@ -216,6 +218,7 @@ pub fn counts(conn: &Connection, now: NaiveDateTime) -> rusqlite::Result<Counts>
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(Counts {
+        done_today: one("SELECT COUNT(*) FROM items WHERE done = 1 AND done_at >= ?", vec![fmt_dt(day0)])?,
         today: one("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at < ?", vec![tomorrow])?,
         overdue: overdue_count(conn, now)?,
         upcoming: one("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at IS NOT NULL", vec![])?,
@@ -325,6 +328,104 @@ pub fn recent_corrections(conn: &Connection, limit: i64) -> rusqlite::Result<Vec
     let mut st = conn.prepare("SELECT raw, result FROM corrections ORDER BY id DESC LIMIT ?1")?;
     let rows = st.query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.collect()
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct DayStat {
+    pub date: String,
+    pub created: i64,
+    pub done: i64,
+}
+
+/// 「回顾」页的统计。
+#[derive(Debug, Default, Serialize)]
+pub struct Stats {
+    /// 从 start 到今天每天记了几条、完成几条
+    pub days: Vec<DayStat>,
+    /// 连续记录天数：今天记了就算到今天，今天还没记就算到昨天
+    pub streak: i64,
+    pub recorded_today: bool,
+    pub best_streak: i64,
+    pub week_created: i64,
+    pub week_done: i64,
+    /// 最近 30 天完成的、有时间的待办里，按时完成的比例（没有数据时为空）
+    pub on_time_rate: Option<f64>,
+    pub total_created: i64,
+    pub total_done: i64,
+    /// 最近 30 天按分类记了几条，多的在前
+    pub categories: Vec<(String, i64)>,
+}
+
+fn per_day(conn: &Connection, sql: &str) -> rusqlite::Result<std::collections::BTreeMap<NaiveDate, i64>> {
+    let mut st = conn.prepare(sql)?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    let mut m = std::collections::BTreeMap::new();
+    for row in rows {
+        let (d, n) = row?;
+        if let Ok(d) = NaiveDate::parse_from_str(&d, "%Y-%m-%d") {
+            m.insert(d, n);
+        }
+    }
+    Ok(m)
+}
+
+pub fn stats(conn: &Connection, start: NaiveDate, now: NaiveDateTime) -> rusqlite::Result<Stats> {
+    let today = now.date();
+    let created = per_day(conn, "SELECT substr(created_at, 1, 10), COUNT(*) FROM items GROUP BY 1")?;
+    let done = per_day(conn, "SELECT substr(done_at, 1, 10), COUNT(*) FROM items WHERE done = 1 AND done_at IS NOT NULL GROUP BY 1")?;
+    let mut days = Vec::new();
+    let mut d = start.min(today);
+    while d <= today {
+        days.push(DayStat {
+            date: d.format("%Y-%m-%d").to_string(),
+            created: created.get(&d).copied().unwrap_or(0),
+            done: done.get(&d).copied().unwrap_or(0),
+        });
+        d += Duration::days(1);
+    }
+    let recorded_today = created.contains_key(&today);
+    let mut streak = 0;
+    let mut d = if recorded_today { today } else { today - Duration::days(1) };
+    while created.contains_key(&d) {
+        streak += 1;
+        d -= Duration::days(1);
+    }
+    let (mut best, mut run, mut prev): (i64, i64, Option<NaiveDate>) = (0, 0, None);
+    for &d in created.keys() {
+        run = if prev == Some(d - Duration::days(1)) { run + 1 } else { 1 };
+        best = best.max(run);
+        prev = Some(d);
+    }
+    let monday = today - Duration::days(today.weekday().num_days_from_monday() as i64);
+    let week0 = fmt_dt(monday.and_hms_opt(0, 0, 0).unwrap());
+    let month0 = fmt_dt((today - Duration::days(29)).and_hms_opt(0, 0, 0).unwrap());
+    let one = |sql: &str, arg: &str| -> rusqlite::Result<i64> { conn.query_row(sql, [arg], |r| r.get(0)) };
+    let (on_time, timed): (i64, i64) = conn.query_row(
+        "SELECT COALESCE(SUM(CASE WHEN (kind = 'deadline' AND done_at <= due_at)
+                              OR (kind != 'deadline' AND substr(done_at, 1, 10) <= substr(due_at, 1, 10)) THEN 1 ELSE 0 END), 0),
+                COUNT(*)
+         FROM items WHERE done = 1 AND kind != 'none' AND due_at IS NOT NULL AND done_at >= ?1",
+        [&month0],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mut st = conn.prepare(
+        "SELECT category, COUNT(*) FROM items WHERE category != '' AND created_at >= ?1 GROUP BY category ORDER BY 2 DESC, 1",
+    )?;
+    let categories = st
+        .query_map([&month0], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Stats {
+        days,
+        streak,
+        recorded_today,
+        best_streak: best,
+        week_created: one("SELECT COUNT(*) FROM items WHERE created_at >= ?1", &week0)?,
+        week_done: one("SELECT COUNT(*) FROM items WHERE done = 1 AND done_at >= ?1", &week0)?,
+        on_time_rate: (timed > 0).then(|| on_time as f64 / timed as f64),
+        total_created: one("SELECT COUNT(*) FROM items WHERE created_at >= ?1", "0000")?,
+        total_done: one("SELECT COUNT(*) FROM items WHERE done = 1 AND done_at >= ?1", "0000")?,
+        categories,
+    })
 }
 
 /// 点标题直接改：只改标题，提醒时间不动。也记下来给 AI 当例子。
@@ -628,5 +729,45 @@ mod tests {
         assert_eq!(counts(&c, t0).unwrap().categories.get("订单"), Some(&1));
         clear_category(&c, "订单").unwrap();
         assert_eq!(get(&c, id).unwrap().unwrap().category, "");
+    }
+
+    #[test]
+    fn stats_streak_and_heatmap() {
+        let c = mem();
+        let p = plan(&parse("研究一下", parse_dt("2026-11-20 10:00").unwrap()), parse_dt("2026-11-20 10:00").unwrap());
+        // 11-20、11-21 记过；11-25 到 11-28 连续 4 天；今天 11-29 还没记
+        for d in ["2026-11-20", "2026-11-21", "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28", "2026-11-28"] {
+            insert(&c, "x", "x", &p, parse_dt(&format!("{d} 10:00")).unwrap()).unwrap();
+        }
+        let now = parse_dt("2026-11-29 18:00").unwrap();
+        let s = stats(&c, NaiveDate::from_ymd_opt(2026, 11, 23).unwrap(), now).unwrap();
+        assert_eq!(s.days.len(), 7);
+        assert_eq!(s.days.last().unwrap(), &DayStat { date: "2026-11-29".into(), created: 0, done: 0 });
+        assert_eq!(s.days[5].created, 2);
+        assert!(!s.recorded_today);
+        assert_eq!(s.streak, 4);
+        assert_eq!(s.best_streak, 4);
+        // 本周从 11-23 周一开始
+        assert_eq!(s.week_created, 5);
+        // 今天记一条：连续 5 天
+        let id = insert(&c, "x", "x", &p, now).unwrap();
+        complete(&c, id, now).unwrap();
+        let s = stats(&c, NaiveDate::from_ymd_opt(2026, 11, 23).unwrap(), now).unwrap();
+        assert!(s.recorded_today);
+        assert_eq!((s.streak, s.best_streak, s.week_done, s.total_created), (5, 5, 1, 8));
+        assert_eq!(counts(&c, now).unwrap().done_today, 1);
+    }
+
+    #[test]
+    fn stats_on_time_rate() {
+        let c = mem();
+        let t0 = parse_dt("2026-11-25 09:00").unwrap();
+        let p = plan(&parse("周五前报价", t0), t0); // 截止 11-27 18:00
+        let a = insert(&c, "a", "a", &p, t0).unwrap();
+        let b = insert(&c, "b", "b", &p, t0).unwrap();
+        complete(&c, a, parse_dt("2026-11-27 10:00").unwrap()).unwrap();
+        complete(&c, b, parse_dt("2026-11-28 10:00").unwrap()).unwrap();
+        let s = stats(&c, NaiveDate::from_ymd_opt(2026, 11, 23).unwrap(), parse_dt("2026-11-29 10:00").unwrap()).unwrap();
+        assert_eq!(s.on_time_rate, Some(0.5));
     }
 }

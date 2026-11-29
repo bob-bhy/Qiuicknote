@@ -102,6 +102,34 @@
     await sleep(600);
     return 'ok';
   });
+  await step('回顾页', async () => {
+    document.querySelector('#side .streak-card').click();
+    await sleep(800);
+    const cells = document.querySelectorAll('#list .heat.big .hc[data-d]').length;
+    if (!cells) throw new Error('热力图没显示');
+    if (document.querySelectorAll('#list .tiles .tile').length !== 4) throw new Error('统计卡片不对');
+    const s = await invoke('stats', { start: ymd(new Date()) });
+    if (!s.recorded_today || s.streak < 1) throw new Error('今天记过了，连续天数应该至少 1：' + JSON.stringify(s));
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await sleep(600);
+    return `${cells} 格，连续 ${s.streak} 天`;
+  });
+  await step('打勾完成 → 撤销', async () => {
+    const el = document.querySelector('#list .item:not(.done)');
+    if (!el) throw new Error('今天没有可完成的');
+    const cid = Number(el.dataset.id);
+    el.querySelector('.check').click();
+    await sleep(1400);
+    const t = document.getElementById('toast');
+    if (t.classList.contains('hidden') || !t.textContent.includes('今天')) throw new Error('没有完成提示：' + t.textContent);
+    if (!(await items('done')).some((i) => i.id === cid)) throw new Error('没有完成');
+    const cheer = !!document.querySelector('#list .empty.cheer');
+    t.querySelector('.toast-btn').click();
+    await sleep(900);
+    if ((await items('done')).some((i) => i.id === cid)) throw new Error('撤销后还是完成状态');
+    if (!document.querySelector(`#list .item[data-id="${cid}"]`)) throw new Error('撤销后列表里没有');
+    return (cheer ? '清空庆祝 ✓ ' : '') + t.textContent;
+  });
   await step('list rendered', async () => {
     const n = document.querySelectorAll('#list .item').length;
     if (!n) throw new Error('列表没显示');

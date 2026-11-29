@@ -48,11 +48,16 @@ inp.addEventListener('keydown', async (e) => {
   if (!v || busy) return;
   busy = true;
   try {
+    const today = ymd(new Date());
+    const before = await invoke('stats', { start: today }).catch(() => null);
     const item = await invoke('add_item', { raw: v });
+    const after = await invoke('stats', { start: today }).catch(() => null);
+    // 今天第一条接上了连续记录，顺便说一声
+    const streak = before && after && !before.recorded_today && after.streak >= 2 ? ` · 连续记录 ${after.streak} 天` : '';
     pv.innerHTML = '';
-    setHint(`已记到「${VIEW_NAMES[targetView(item)]}」${item.kind !== 'none' && item.due_at ? ' · ' + fmtWhen(item) : ''}`, 'ok');
+    setHint(`已记到「${VIEW_NAMES[targetView(item)]}」${item.kind !== 'none' && item.due_at ? ' · ' + fmtWhen(item) : ''}${streak}`, 'ok');
     inp.value = '';
-    setTimeout(hide, 900);
+    setTimeout(hide, streak ? 1500 : 900);
   } catch (err) {
     setHint('保存失败：' + err, 'err');
     busy = false;
