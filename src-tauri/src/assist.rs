@@ -26,7 +26,7 @@ pub fn kv_set(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()>
     Ok(())
 }
 
-const WD: [&str; 7] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+pub(crate) const WD: [&str; 7] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
 fn code_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -373,7 +373,7 @@ fn hm(s: &Option<String>) -> String {
     s.as_deref().and_then(parse_dt).map(|d| d.format("%H:%M").to_string()).unwrap_or_default()
 }
 
-fn rel_day(d: NaiveDate, today: NaiveDate) -> String {
+pub(crate) fn rel_day(d: NaiveDate, today: NaiveDate) -> String {
     match days_between(today, d) {
         0 => "今天".into(),
         1 => "明天".into(),

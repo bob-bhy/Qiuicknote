@@ -1,4 +1,5 @@
 mod ai;
+mod ask;
 mod assist;
 mod clip;
 mod db;
@@ -66,6 +67,8 @@ fn show_capture(app: &AppHandle) {
             let _ = w.hide();
             return;
         }
+        // 上次显示过回答、变高了的，先恢复原来的高度再居中
+        let _ = size_capture(&w, 96.0);
         let _ = w.center();
         let _ = w.show();
         let _ = w.set_focus();
@@ -564,6 +567,131 @@ async fn plan_draft(app: AppHandle, week: Option<String>) -> R<DraftOut> {
             Ok(fallback("AI 没连上"))
         }
     }
+}
+
+// ---------- 一句话改待办、随口问 ----------
+
+/// 这句话是新记一条（new）、要改已有的（edit）、还是在问（ask）。只用本地规则，很快。
+#[tauri::command]
+fn input_intent(raw: String) -> ask::Intent {
+    ask::intent(&raw)
+}
+
+/// 读出最近的待办和要用的 AI（先读设置再锁数据库）
+fn ask_data(app: &AppHandle, t: NaiveDateTime) -> R<(Vec<db::Item>, Vec<ask::PlanHit>, Vec<settings::ProviderCfg>)> {
+    let st = app.state::<AppState>();
+    let cfgs = ai_cfgs(&st.settings.lock().unwrap());
+    let db = st.db.lock().unwrap();
+    let items = db::recent(&db, t - chrono::Duration::days(180)).map_err(es)?;
+    let lines = ask::load_lines(&db, t).map_err(es)?;
+    Ok((items, lines, cfgs))
+}
+
+/// 一句话改待办：找出要改哪几条、怎么改，交给用户确认（这里不改数据）
+#[tauri::command]
+async fn edit_propose(app: AppHandle, raw: String) -> R<ask::EditOut> {
+    let t = now();
+    let (items, _, cfgs) = ask_data(&app, t)?;
+    let local = ask::edit_local(&items, &raw, t);
+    if cfgs.is_empty() {
+        return Ok(local);
+    }
+    let (system, user, shown) = ask::edit_prompt(&items, &raw, t);
+    match ai::chat_any(&cfgs, &system, &user, 0.1, 40).await {
+        Ok(c) => match ask::parse_edit(&c, &items, &shown) {
+            Some(o) if !o.changes.is_empty() => Ok(o),
+            // AI 没找到、本地也没找到：用 AI 的说明
+            Some(o) if local.changes.is_empty() && !o.note.is_empty() => Ok(ask::EditOut { note: o.note, ..local }),
+            _ => Ok(local),
+        },
+        Err(e) => {
+            eprintln!("一句话改待办 AI 失败：{e}");
+            Ok(local)
+        }
+    }
+}
+
+/// 用户确认后执行改动，返回改了的 id
+#[tauri::command]
+fn edit_apply(app: AppHandle, st: State<AppState>, changes: Vec<ask::Apply>) -> R<Vec<i64>> {
+    let t = now();
+    let mut ok = Vec::new();
+    {
+        let db = st.db.lock().unwrap();
+        for c in &changes {
+            let Some(it) = db::get(&db, c.id).map_err(es)? else { continue };
+            match c.action.as_str() {
+                "due" | "someday" => {
+                    let kind = if c.action == "someday" { Kind::None } else { Kind::parse(c.kind.as_deref().unwrap_or("remind")) };
+                    let due = c.due_at.as_deref().and_then(parse_dt);
+                    if kind != Kind::None && due.is_none() {
+                        continue;
+                    }
+                    let plan = timeparse::plan_for(kind, due, t);
+                    db::user_update(&db, c.id, &it.title, &it.category, &plan, t).map_err(es)?;
+                }
+                "rename" => {
+                    let title = c.title.as_deref().unwrap_or("").trim();
+                    if title.is_empty() {
+                        continue;
+                    }
+                    db::set_title(&db, c.id, title, t).map_err(es)?;
+                }
+                "done" => {
+                    db::complete(&db, c.id, t).map_err(es)?;
+                    plan::on_item_done(&db, c.id, t).map_err(es)?;
+                }
+                "delete" => {
+                    db::delete(&db, c.id).map_err(es)?;
+                    plan::on_item_deleted(&db, c.id).map_err(es)?;
+                }
+                _ => continue,
+            }
+            ok.push(c.id);
+        }
+    }
+    emit_changed(&app);
+    Ok(ok)
+}
+
+/// 随口问：本地找出相关的记录，有 AI 时让 AI 用一两句话回答
+#[tauri::command]
+async fn ask_question(app: AppHandle, raw: String) -> R<ask::AskOut> {
+    let t = now();
+    let (items, lines, cfgs) = ask_data(&app, t)?;
+    let local = ask::ask_local(&items, &lines, &raw, t);
+    if cfgs.is_empty() {
+        return Ok(local);
+    }
+    let (system, user) = ask::ask_prompt(&items, &local, &raw, t);
+    match ai::chat_any(&cfgs, &system, &user, 0.3, 40).await {
+        Ok(c) => Ok(match ask::clean_answer(&c) {
+            Some(a) => ask::AskOut { answer: a, ai: true, ..local },
+            None => local,
+        }),
+        Err(e) => {
+            eprintln!("随口问 AI 失败：{e}");
+            Ok(local)
+        }
+    }
+}
+
+/// 快捷键输入框按内容调整高度（显示确认面板、回答时变高）
+#[tauri::command]
+fn fit_capture(app: AppHandle, height: f64) -> R<()> {
+    let w = app.get_webview_window("capture").ok_or("找不到记录窗口")?;
+    size_capture(&w, height.clamp(96.0, 620.0))
+}
+
+fn size_capture(w: &tauri::WebviewWindow, h: f64) -> R<()> {
+    if (w.inner_size().map(|s| s.height as f64 / w.scale_factor().unwrap_or(1.0)).unwrap_or(0.0) - h).abs() < 1.0 {
+        return Ok(());
+    }
+    // Linux 上不能调整大小的窗口改不了尺寸，临时放开
+    let _ = w.set_resizable(true);
+    let r = w.set_size(LogicalSize::new(620.0, h)).map_err(es);
+    let _ = w.set_resizable(false);
+    r
 }
 
 // ---------- 给前端调用的命令 ----------
@@ -1359,6 +1487,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             add_item,
+            input_intent,
+            edit_propose,
+            edit_apply,
+            ask_question,
+            fit_capture,
             daily_brief,
             refresh_brief,
             brief_alert,
