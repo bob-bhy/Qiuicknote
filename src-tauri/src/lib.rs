@@ -735,7 +735,11 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
+            // 自检每次用一个全新的空目录：结果不受上一次自检留下的数据影响，也不会碰到真实数据
+            let dir = match selftest_path() {
+                Some(_) => std::env::temp_dir().join(format!("quicknote-selftest-{}", std::process::id())),
+                None => app.path().app_data_dir()?,
+            };
             std::fs::create_dir_all(&dir)?;
             let conn = db::open(&dir.join("quicknote.db"))?;
             let settings_path = dir.join("settings.json");
