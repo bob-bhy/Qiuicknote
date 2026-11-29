@@ -838,3 +838,63 @@ mark { background: color-mix(in srgb, #facc15 45%, transparent); color: inherit;
 .s-pl .s-st .ic { width: 12px; height: 12px; }
 .pl.flash { animation: flash 2s ease-out; }
 .rv-sum-f .sub { font-size: 12px; color: var(--muted); margin: 0; }
+
+/* ---------- 0.11.0：动画和交互 ---------- */
+/* 打勾：一条线从左往右划过标题，然后这一行收起来 */
+.item .title { background: linear-gradient(currentColor, currentColor) no-repeat 0 58% / 0 1.5px; transition: background-size .3s ease-out, color .25s; }
+.item.completing .title { text-decoration: none; background-size: 100% 1.5px; }
+.item.completing { animation: none; pointer-events: none; overflow: hidden; }
+.item.completing .acts { opacity: 0; }
+/* 重复待办：下一次翻出来 */
+.item.flip-in { animation: flipIn .55s cubic-bezier(.2,.8,.25,1.15) both; transform-origin: 50% 0; }
+@keyframes flipIn { from { transform: perspective(600px) rotateX(-75deg); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* 记完飞进左边栏 */
+.fly { position: fixed; left: 0; top: 0; z-index: 90; pointer-events: none; max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  padding: 5px 12px; border-radius: 14px; background: var(--accent); color: #fff; font-size: 13px; box-shadow: 0 6px 18px rgba(59, 108, 246, .35); }
+.count.bump, .nav.bump { animation: bump .45s cubic-bezier(.3,1.6,.5,1); }
+@keyframes bump { 0% { transform: scale(1); } 40% { transform: scale(1.45); } 100% { transform: scale(1); } }
+
+/* 快捷键输入框：弹出时轻轻放大 */
+.cap-box.pop { animation: capPop .18s cubic-bezier(.2,.9,.3,1.2); }
+@keyframes capPop { from { transform: scale(.965); opacity: .4; } to { transform: none; opacity: 1; } }
+
+/* 提醒：完成时打勾缩掉 */
+body.reminder .rem.rem-done { animation: remDone .26s ease-in forwards; }
+@keyframes remDone { to { transform: scale(.96); opacity: 0; } }
+
+/* 拖动 */
+.drag-ghost { position: fixed; left: 0; top: 0; z-index: 95; pointer-events: none; display: flex; align-items: center; gap: 6px; max-width: 280px;
+  padding: 6px 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line-2); box-shadow: var(--shadow); font-size: 13px; color: var(--text); }
+.drag-ghost .ic { width: 14px; height: 14px; color: var(--accent); flex-shrink: 0; }
+.drag-ghost span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drag-tip { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 94; pointer-events: none; padding: 7px 14px; border-radius: 10px;
+  background: rgba(20, 24, 33, .86); color: #fff; font-size: 12.5px; animation: toastIn .2s ease-out; }
+body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select: none; }
+.item.dragging, .pl.dragging, .chip.dragging { opacity: .4; }
+body.drag-item #side .nav[data-view="today"], body.drag-item #side .nav[data-view="upcoming"], body.drag-item #side .nav[data-view="later"],
+body.drag-item #side .nav[data-view="done"], body.drag-item #side .nav.cat { box-shadow: inset 0 0 0 1px var(--line-2); }
+.nav.drop-on { background: var(--accent-soft) !important; box-shadow: inset 0 0 0 1.5px var(--accent) !important; transform: scale(1.03); transition: transform .12s; }
+.cal-day.drop-on { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.nav.drop-done, .cal-day.drop-done { animation: dropDone .6s ease-out; }
+@keyframes dropDone { 0% { background: var(--accent-soft); } 100% { background: transparent; } }
+.cal-day .chip[data-id] { cursor: grab; }
+.pl.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.pl.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+.psec.drop-on { box-shadow: 0 0 0 1.5px var(--accent); }
+
+/* 键盘选中的一条 */
+.item.sel { box-shadow: inset 3px 0 0 var(--accent); background: var(--hover); }
+
+/* 子任务进度环 */
+.ring { width: 13px; height: 13px; transform: rotate(-90deg); flex-shrink: 0; }
+.ring circle { fill: none; stroke-width: 2.4; }
+.ring .bg { stroke: var(--line-2); }
+.ring .fg { stroke: var(--accent); stroke-linecap: round; transition: stroke-dasharray .5s cubic-bezier(.3,.8,.3,1); }
+.ring.full .fg { stroke: var(--ok); }
+.chip-btn.ring-flash { animation: ringFlash .9s ease-out; }
+@keyframes ringFlash { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 60%, transparent); } 100% { box-shadow: 0 0 0 8px transparent; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .item.flip-in, .count.bump, .cap-box.pop, .chip-btn.ring-flash { animation: none; }
+}

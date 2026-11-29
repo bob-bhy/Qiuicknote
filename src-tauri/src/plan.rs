@@ -231,6 +231,30 @@ fn item_of(conn: &Connection, id: i64) -> rusqlite::Result<Option<i64>> {
 }
 
 /// 改字。设了提醒的，提醒的标题跟着改。
+/// 拖动调整顺序：放到 section 栏里 before 这一行的前面（None 放到这一栏最后）
+pub fn move_line(conn: &Connection, id: i64, section: &str, before: Option<i64>) -> rusqlite::Result<()> {
+    let week: String = conn.query_row("SELECT week FROM plan_lines WHERE id = ?1", [id], |r| r.get(0))?;
+    let bpos: Option<f64> = match before.filter(|b| *b != id) {
+        Some(b) => conn
+            .query_row("SELECT pos FROM plan_lines WHERE id = ?1 AND week = ?2 AND section = ?3", params![b, week, section], |r| r.get(0))
+            .optional()?,
+        None => None,
+    };
+    let pos = match bpos {
+        Some(bp) => {
+            let prev: Option<f64> = conn.query_row(
+                "SELECT MAX(pos) FROM plan_lines WHERE week = ?1 AND section = ?2 AND pos < ?3 AND id != ?4",
+                params![week, section, bp, id],
+                |r| r.get(0),
+            )?;
+            (prev.unwrap_or(bp - 1.0) + bp) / 2.0
+        }
+        None => next_pos(conn, &week, section)?,
+    };
+    conn.execute("UPDATE plan_lines SET section = ?2, pos = ?3 WHERE id = ?1", params![id, section, pos])?;
+    Ok(())
+}
+
 pub fn edit(conn: &Connection, id: i64, text: &str) -> rusqlite::Result<()> {
     let t = clean(text);
     conn.execute("UPDATE plan_lines SET text = ?2 WHERE id = ?1", params![id, t])?;
@@ -628,5 +652,25 @@ mod tests {
         let c2 = mem();
         assert!(!fire_prompts(&c2, t("2026-11-30 10:00"), false, false).unwrap());
         assert!(!fire_prompts(&c2, t("2026-11-30 21:00"), true, true).unwrap());
+    }
+
+    #[test]
+    fn move_lines() {
+        let c = Connection::open_in_memory().unwrap();
+        db::init(&c).unwrap();
+        let t = crate::timeparse::parse_dt("2026-11-30 10:00").unwrap();
+        let w = week_key(t.date());
+        let ids = add(&c, &w, "A", &["一".into(), "二".into(), "三".into()], None, t).unwrap();
+        let order = |sec: &str| -> Vec<String> {
+            let mut st = c.prepare("SELECT text FROM plan_lines WHERE week = ?1 AND section = ?2 ORDER BY pos").unwrap();
+            st.query_map(params![w, sec], |r| r.get(0)).unwrap().map(|x| x.unwrap()).collect()
+        };
+        move_line(&c, ids[2], "A", Some(ids[0])).unwrap();
+        assert_eq!(order("A"), ["三", "一", "二"]);
+        move_line(&c, ids[2], "A", None).unwrap();
+        assert_eq!(order("A"), ["一", "二", "三"]);
+        move_line(&c, ids[0], "B", None).unwrap();
+        assert_eq!(order("A"), ["二", "三"]);
+        assert_eq!(order("B"), ["一"]);
     }
 }

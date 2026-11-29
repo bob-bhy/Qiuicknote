@@ -1712,6 +1712,17 @@ fn plan_add(app: AppHandle, st: State<AppState>, week: String, section: String, 
     Ok(ids)
 }
 
+/// 拖动周计划的一行：放到 section 栏 before 这一行前面
+#[tauri::command]
+fn plan_move(app: AppHandle, st: State<AppState>, id: i64, section: String, before: Option<i64>) -> R<()> {
+    {
+        let db = st.db.lock().unwrap();
+        plan::move_line(&db, id, section.trim(), before).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(())
+}
+
 #[tauri::command]
 fn plan_edit(app: AppHandle, st: State<AppState>, id: i64, text: String) -> R<()> {
     if text.trim().is_empty() {
@@ -1925,6 +1936,58 @@ fn update_item(
     }
     emit_changed(&app);
     Ok(())
+}
+
+/// 把待办拖到左边栏、日历上。to：today 今天 / tomorrow 明天 / later 稍后处理 / date:YYYY-MM-DD 那一天 / cat:分类名
+/// 原来有时刻的保留时刻（拖到今天而那个时刻已经过了，就今天 17:00，过了 16 点就一小时后）
+#[tauri::command]
+fn move_item(app: AppHandle, st: State<AppState>, id: i64, to: String) -> R<db::Item> {
+    let t = now();
+    let item = {
+        let db = st.db.lock().unwrap();
+        let it = db::get(&db, id).map_err(es)?.ok_or("这条待办已经不在了")?;
+        if let Some(cat) = to.strip_prefix("cat:") {
+            db.execute("UPDATE items SET category = ?2, ai_status = 'user' WHERE id = ?1", rusqlite::params![id, cat]).map_err(es)?;
+        } else {
+            let old = it.due_at.as_deref().and_then(parse_dt).filter(|_| it.kind != Kind::None);
+            let kind = if it.kind == Kind::None { Kind::Remind } else { it.kind };
+            let keep = |d: chrono::NaiveDate| {
+                d.and_time(old.map(|o| o.time()).unwrap_or_else(|| {
+                    chrono::NaiveTime::from_hms_opt(if kind == Kind::Deadline { 18 } else { 9 }, 0, 0).unwrap()
+                }))
+            };
+            let (kind, due) = match to.as_str() {
+                "later" => (Kind::None, None),
+                "today" => {
+                    let d = old.map(|o| t.date().and_time(o.time())).filter(|d| *d > t);
+                    let d = d.unwrap_or_else(|| if t.hour() < 16 { t.date().and_hms_opt(17, 0, 0).unwrap() } else { timeparse::snooze_hour(t) });
+                    (kind, Some(d))
+                }
+                "tomorrow" => (kind, Some(keep(t.date() + chrono::Duration::days(1)))),
+                x => {
+                    let d = x
+                        .strip_prefix("date:")
+                        .and_then(|v| chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d").ok())
+                        .ok_or("不认识要放到哪里")?;
+                    let due = keep(d);
+                    // 放到今天、而那个时刻已经过了：一小时后提醒
+                    let due = if due <= t && d == t.date() { timeparse::snooze_hour(t) } else { due };
+                    (kind, Some(due))
+                }
+            };
+            if due.map(|d| d.date() < t.date()).unwrap_or(false) {
+                return Err("不能放到已经过去的日子".into());
+            }
+            let plan = timeparse::plan_for(kind, due, t);
+            db::user_update(&db, id, &it.title, &it.category, &plan, t).map_err(es)?;
+            if kind == Kind::None {
+                db::set_repeat(&db, id, "").map_err(es)?;
+            }
+        }
+        db::get(&db, id).map_err(es)?.ok_or("这条待办已经不在了")?
+    };
+    emit_changed(&app);
+    Ok(item)
 }
 
 /// 完成。重复的待办返回排好的下一次（界面上提示「下一次：…」）
@@ -2354,6 +2417,8 @@ pub fn run() {
             daily_brief,
             refresh_brief,
             search_all,
+            move_item,
+            plan_move,
             focus_get,
             focus_act,
             period_review,

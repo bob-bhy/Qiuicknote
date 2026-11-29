@@ -15,7 +15,7 @@ function fmtSize(n) {
 // 列表上的小标记：子任务做了几个、几个附件、有备注
 function detailChips(it) {
   let h = '';
-  if (it.sub_total) h += `<button class="chip-btn ${it.sub_done === it.sub_total ? 'ok' : ''}" data-act="d-open" title="子任务">${icon('list')}${it.sub_done}/${it.sub_total}</button>`;
+  if (it.sub_total) h += `<button class="chip-btn ${it.sub_done === it.sub_total ? 'ok' : ''}" data-act="d-open" title="子任务：做完 ${it.sub_done} 个，一共 ${it.sub_total} 个">${ringSvg(it.sub_done, it.sub_total, it.id)}${it.sub_done}/${it.sub_total}</button>`;
   if (it.attach_count) h += `<button class="chip-btn" data-act="d-open" title="附件">${icon('clip')}${it.attach_count}</button>`;
   if (it.note && it.note.trim()) h += `<button class="chip-btn" data-act="d-open" title="${esc(it.note.slice(0, 80))}">${icon('note')}备注</button>`;
   const open = state.detailId === it.id;

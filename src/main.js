@@ -55,6 +55,7 @@ const state = {
   // AI 助手：今日简报、起草周计划的面板
   brief: null, planDraft: null,
   // 0.10：今日聚焦、周 / 月回顾、全局搜索
+  sel: null, flipId: null,
   focus: null, revPeriod: null, revMore: false, revData: null, searchScope: 'all', searchMore: false, searchData: null,
 };
 const $ = (id) => document.getElementById(id);
@@ -309,7 +310,8 @@ function actBtn(act, ic, title, cls = '') {
 function row(it, timeOnly = false) {
   const od = isOverdue(it);
   const review = it.needs_review && !it.done;
-  const cls = ['item', od ? 'overdue' : '', review ? 'review' : '', it.done ? 'done' : '', state.flashId === it.id ? 'flash' : ''].join(' ');
+  const cls = ['item', od ? 'overdue' : '', review ? 'review' : '', it.done ? 'done' : '', state.flashId === it.id ? 'flash' : '',
+    state.flipId === it.id ? 'flip-in' : '', state.sel === it.id ? 'sel' : ''].join(' ');
   let meta = '';
   if (it.done) {
     meta += `<span class="when">${icon('checkCircle')}完成于 ${esc(fmtDone(it.done_at))}</span>`;
@@ -510,6 +512,7 @@ async function renderList() {
 
 function afterRender() {
   afterDetailRender();
+  animateRings(listEl);
   const ti = listEl.querySelector('.title-input');
   if (ti) { ti.focus(); ti.setSelectionRange(ti.value.length, ti.value.length); }
   if (state.flashId) {
@@ -636,7 +639,8 @@ async function completeItem(itemEl, id) {
   if (itemEl.classList.contains('completing')) return;
   const last = state.view === 'today' && !state.category && !state.query && listEl.querySelectorAll('.item:not(.done)').length === 1;
   itemEl.classList.add('completing');
-  await new Promise((r) => setTimeout(r, 420));
+  await new Promise((r) => setTimeout(r, 380));
+  await collapseRow(itemEl);
   // 完成后后台会通知刷新列表；彩纸标记要在那之前设好
   state.justCleared = last;
   let next = null;
@@ -648,8 +652,12 @@ async function completeItem(itemEl, id) {
     return toast(String(err), true);
   }
   const c = await invoke('counts');
-  // 重复的：已经排好下一次
-  if (next) state.justCleared = false;
+  // 重复的：已经排好下一次（在列表里的话翻出来）
+  if (next) {
+    state.justCleared = false;
+    state.flipId = next.id;
+    setTimeout(() => { if (state.flipId === next.id) state.flipId = null; }, 1500);
+  }
   const focus = isFocusItem(id);
   const msg = focus ? '做完了今天最重要的一件' + (next ? ` · 下一次 ${fmtWhen(next)}` : '')
     : next ? `完成了 · 下一次 ${fmtWhen(next)}` : last ? '今天的事都做完了' : `完成了 · 今天第 ${c.done_today} 件`;
@@ -786,6 +794,8 @@ async function revealItem(it) {
 // 记完以后跳到这条所在的视图，并高亮一下
 async function showNewItem(it, before) {
   const tv = targetView(it);
+  const from = $('composer').getBoundingClientRect();
+  flyToNav(it.title, from, `.nav[data-view="${tv}"]`);
   state.flashId = it.id;
   if (state.view === 'calendar' && it.due_at && it.kind !== 'none') {
     const d = parseDt(it.due_at);
@@ -967,6 +977,8 @@ function renderSettings() {
       <div class="row"><label>记录快捷键</label><input id="s-hotkey" value="${esc(draft.hotkey)}" /></div>
       <p class="help" style="margin:-4px 0 10px 106px">例如 CommandOrControl+Shift+Space、Alt+Space。CommandOrControl 在 Mac 上是 ⌘，在 Windows 上是 Ctrl。</p>
       <div class="row"><label>主窗口里</label><div class="keys"><span><span class="kbd">/</span> 或 <span class="kbd">${IS_MAC ? '⌘' : 'Ctrl'} N</span> 记一条</span><span><span class="kbd">${IS_MAC ? '⌘' : 'Ctrl'} F</span> 搜索</span><span><span class="kbd">Esc</span> 取消</span></div></div>
+      <div class="row"><label>列表里</label><div class="keys"><span><span class="kbd">↑</span> <span class="kbd">↓</span> 选一条</span><span><span class="kbd">空格</span> 完成</span><span><span class="kbd">T</span> 推到明天</span><span><span class="kbd">E</span> 改时间</span><span><span class="kbd">D</span> 详情</span><span><span class="kbd">P</span> 置顶</span></div></div>
+      <div class="row"><label>拖一拖</label><div class="keys"><span>把待办拖到左边的「今天」「接下来」「稍后处理」、某个分类或日历上的一天，就改到那里</span><span>周计划的一行可以上下拖着排顺序</span></div></div>
       <div class="row"><label>开机启动</label><div><label class="switch-row"><input id="s-auto" type="checkbox" ${draft.autostart ? 'checked' : ''} />开机后自动在后台运行，提醒不会漏</label><div id="s-auto-state" class="help"></div></div></div>
       <div class="row top"><label>关掉窗口</label><div class="help" style="margin:0">关掉主窗口不会退出，随手记留在${IS_MAC ? '屏幕顶上的菜单栏' : '任务栏右下角的托盘'}里继续提醒。要彻底退出，在图标上${IS_MAC ? '点一下' : '右键'} →「退出」。${IS_MAC ? '' : '<br>看不到图标的话，点任务栏右下角的 ^，把随手记的图标拖到任务栏上，以后一眼就能看到有几件过期。'}</div></div>
     </section>
@@ -1371,7 +1383,7 @@ async function renderCalendar() {
     const cls = ['cal-day', d.getMonth() !== m.getMonth() ? 'other' : '', key === ymd(today) ? 'today' : '', key === state.calSel ? 'sel' : ''].join(' ');
     const chips = list.slice(0, 3).map((it) => {
       const c = it.done ? 'done' : isOverdue(it) ? 'overdue' : it.needs_review ? 'review' : '';
-      return `<div class="chip ${c}" title="${esc(it.title)}">${esc(it.title)}</div>`;
+      return `<div class="chip ${c}" data-id="${it.id}" title="${esc(it.title)} · 可以拖到别的日子">${esc(it.title)}</div>`;
     }).join('');
     const more = list.length > 3 ? `<div class="more">还有 ${list.length - 3} 件</div>` : '';
     h += `<div class="${cls}" data-act="cal-day" data-date="${key}"><div class="num">${d.getDate()}</div>${chips}${more}</div>`;

@@ -577,6 +577,108 @@
     await sleep(600);
     return `本周记了 ${r.created} 条，完成 ${r.done} 件`;
   });
+  // ---------- 0.11.0：拖动、键盘、进度环 ----------
+  await step('拖到左边栏「稍后处理」、日历上的一天', async () => {
+    const it = await invoke('add_item', { raw: '明天下午3点 DR-AG 回访', onDate: null });
+    document.querySelector('#side .nav[data-view="upcoming"]').click();
+    await sleep(900);
+    // 传进来的是「怎么找」，页面随时可能重画，每次都现找
+    const dragTo = async (elOf, targetOf) => {
+      if (!elOf() || !targetOf()) throw new Error('要拖的东西或放下的地方不在页面上');
+      // 窗口小的时候格子可能在下面看不到的地方，先滚过去
+      targetOf().scrollIntoView({ block: 'center' });
+      await sleep(250);
+      const el = elOf();
+      const target = targetOf();
+      if (!el || !target) throw new Error('页面刚重画过，要拖的东西不在了');
+      const a = el.getBoundingClientRect();
+      const b = target.getBoundingClientRect();
+      const hit = document.elementFromPoint(b.left + 30, b.top + b.height / 2);
+      if (!hit || !target.contains(hit)) throw new Error(`放下的位置被挡住了：${hit ? hit.className : '窗口外'}（${Math.round(b.left)},${Math.round(b.top)} / ${innerWidth}×${innerHeight}）`);
+      const opt = (x, y) => ({ bubbles: true, clientX: x, clientY: y, button: 0, pointerType: 'mouse' });
+      el.dispatchEvent(new PointerEvent('pointerdown', opt(a.left + Math.min(60, a.width / 2), a.top + Math.min(14, a.height / 2))));
+      for (let i = 1; i <= 6; i++) {
+        const x0 = a.left + Math.min(60, a.width / 2);
+        const y0 = a.top + Math.min(14, a.height / 2);
+        window.dispatchEvent(new PointerEvent('pointermove', opt(x0 + ((b.left + 30 - x0) * i) / 6, y0 + ((b.top + b.height / 2 - y0) * i) / 6)));
+        await sleep(30);
+      }
+      window.dispatchEvent(new PointerEvent('pointerup', opt(b.left + 30, b.top + b.height / 2)));
+      await sleep(900);
+    };
+    const row = () => document.querySelector(`#list .item[data-id="${it.id}"] .title`);
+    await dragTo(row, () => document.querySelector('#side .nav[data-view="later"]'));
+    let got = (await invoke('list_items', { view: 'later', category: null, query: null })).find((i) => i.id === it.id);
+    if (!got) throw new Error('拖到稍后处理没生效');
+    document.querySelector('#side .nav[data-view="calendar"]').click();
+    await sleep(900);
+    const d = new Date(Date.now() + 3 * 86400e3);
+    let cell = document.querySelector(`.cal-day[data-date="${ymd(d)}"]`);
+    if (!cell) { document.querySelector('[data-act="cal-next"]').click(); await sleep(700); cell = document.querySelector(`.cal-day[data-date="${ymd(d)}"]`); }
+    // 从「全部待办」拖不到日历，这里直接用后台命令把它放到那天，再在日历上拖到下一天
+    await invoke('move_item', { id: it.id, to: 'date:' + ymd(d) });
+    // 等日历按新数据重画完（改完后台会通知刷新，慢的电脑上要等一会儿），再拿格子
+    const chipOf = () => document.querySelector(`.cal-day .chip[data-id="${it.id}"]`);
+    for (let i = 0; i < 20 && !chipOf(); i++) await sleep(200);
+    await sleep(800);
+    if (!chipOf()) throw new Error('日历上没有这一条');
+    const d2 = new Date(d.getTime() + 86400e3);
+    const cell2 = document.querySelector(`.cal-day[data-date="${ymd(d2)}"]`);
+    if (cell2) {
+      // 拖的过程中页面正好重画的话这一下会落空，再拖一次
+      let err = null;
+      for (let t = 0; t < 3; t++) {
+        try { await dragTo(chipOf, () => document.querySelector(`.cal-day[data-date="${ymd(d2)}"]`)); err = null; } catch (e) { err = e; }
+        got = (await invoke('list_items', { view: 'all', category: null, query: null })).find((i) => i.id === it.id);
+        if (got.due_at.startsWith(ymd(d2))) break;
+        await sleep(1000);
+      }
+      if (!got.due_at.startsWith(ymd(d2))) throw err || new Error('日历上拖到下一天没生效：' + got.due_at);
+    }
+    await invoke('delete_item', { id: it.id });
+    return got.due_at;
+  });
+  await step('键盘：↓ 选中，T 推到明天，空格完成', async () => {
+    const a = await invoke('add_item', { raw: '今天 23:58 KB-ONE 键盘测试一', onDate: null });
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await sleep(900);
+    document.activeElement && document.activeElement.blur();
+    const key = (k) => document.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+    for (let i = 0; i < 30 && state.sel !== a.id; i++) key('ArrowDown');
+    if (state.sel !== a.id) throw new Error('↓ 选不到这一条');
+    if (!document.querySelector(`#list .item.sel[data-id="${a.id}"]`)) throw new Error('选中的没有标出来');
+    key('t');
+    await sleep(900);
+    let got = (await invoke('list_items', { view: 'all', category: null, query: null })).find((i) => i.id === a.id);
+    const tm = new Date(Date.now() + 86400e3);
+    if (!got.due_at.startsWith(ymd(tm))) throw new Error('T 没推到明天：' + got.due_at);
+    document.querySelector('#side .nav[data-view="upcoming"]').click();
+    await sleep(900);
+    state.sel = a.id;
+    key(' ');
+    await sleep(1500);
+    got = (await invoke('list_items', { view: 'done', category: null, query: null })).find((i) => i.id === a.id);
+    if (!got) throw new Error('空格没完成');
+    await invoke('delete_item', { id: a.id });
+    return 'ok';
+  });
+  await step('周计划拖动排顺序、子任务进度环', async () => {
+    const wk = await invoke('plan_week', { week: null });
+    const sec0 = wk.sections[0];
+    const ids = await invoke('plan_add', { week: wk.week, section: sec0, texts: ['排序甲', '排序乙'], after: null });
+    await invoke('plan_move', { id: ids[1], section: sec0, before: ids[0] });
+    const w2 = await invoke('plan_week', { week: null });
+    const order = w2.lines.filter((l) => ids.includes(l.id)).map((l) => l.text).join('');
+    if (order !== '排序乙排序甲') throw new Error('顺序不对：' + order);
+    for (const id of ids) await invoke('plan_delete', { id });
+    const it = await invoke('add_item', { raw: '整理 RG-ONE 资料', onDate: null });
+    await invoke('sub_add', { itemId: it.id, texts: ['一', '二'], after: null });
+    document.querySelector('#side .nav[data-view="later"]').click();
+    await sleep(900);
+    if (!document.querySelector(`#list .item[data-id="${it.id}"] svg.ring`)) throw new Error('没显示进度环');
+    await invoke('delete_item', { id: it.id });
+    return order;
+  });
   await step('list rendered', async () => {
     const n = document.querySelectorAll('#list .item').length;
     if (!n) throw new Error('列表没显示');
