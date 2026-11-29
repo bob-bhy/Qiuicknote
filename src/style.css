@@ -702,3 +702,49 @@ body.capture.listening .cap-box { border-top-color: var(--danger); }
 .snooze-custom { display: flex; gap: 6px; width: 100%; }
 .snooze-custom input { flex: 1; height: 24px; font-size: 12px; padding: 0 6px; }
 .btn.ghost.on { background: var(--accent-soft); color: var(--accent-text); }
+
+/* ---------- 0.9.0：备注、子任务、附件 ---------- */
+.chip-btn { display: inline-flex; align-items: center; gap: 3px; border: none; background: var(--bg); color: var(--text-2); font-size: 12px; padding: 1px 7px; border-radius: 10px; }
+.chip-btn:hover { color: var(--accent-text); background: var(--accent-soft); }
+.chip-btn.ok { color: var(--ok); }
+.chip-btn .ic { width: 12px; height: 12px; }
+.detail { margin-top: 10px; padding: 12px 14px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+.note-input { width: 100%; resize: vertical; min-height: 44px; font-size: 13.5px; line-height: 1.6; padding: 7px 10px; border-radius: 8px; background: var(--panel); font-family: inherit; }
+.d-sec { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+.d-sec .ic { width: 14px; height: 14px; }
+.d-sec .n { font-variant-numeric: tabular-nums; }
+.d-sec .hint { font-size: 11.5px; margin-right: 6px; }
+.d-sec .mini { display: inline-flex; align-items: center; gap: 3px; }
+.d-sec .mini .ic { width: 12px; height: 12px; }
+.subs { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.sub { display: flex; align-items: center; gap: 8px; padding: 5px 8px 5px 10px; font-size: 13.5px; min-height: 34px; }
+.sub + .sub { border-top: 1px solid var(--line); }
+.sub-check { width: 17px; height: 17px; border-radius: 5px; border: 1.5px solid var(--line-2); background: var(--panel); color: transparent; display: grid; place-items: center; padding: 0; flex-shrink: 0; }
+.sub-check .ic { width: 12px; height: 12px; }
+.sub-check:hover { border-color: var(--accent); color: var(--accent); }
+.sub.done .sub-check { background: var(--ok); border-color: var(--ok); color: #fff; }
+.sub-text { flex: 1; cursor: text; word-break: break-word; }
+.sub.done .sub-text { color: var(--muted); text-decoration: line-through; }
+.sub-edit { flex: 1; height: 26px; font-size: 13.5px; padding: 0 6px; }
+.sub .icon-btn { opacity: 0; }
+.sub:hover .icon-btn { opacity: 1; }
+.sub.add { color: var(--muted); }
+.sub.add .ic { width: 14px; height: 14px; margin: 0 2px 0 1px; }
+.sub-input { flex: 1; border: none; background: transparent; height: 26px; font-size: 13.5px; padding: 0; box-shadow: none !important; }
+.atts { display: flex; flex-wrap: wrap; gap: 8px; }
+.att { position: relative; width: 132px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow: hidden; cursor: pointer; display: flex; flex-direction: column; }
+.att:hover { border-color: var(--accent); }
+.att img { width: 100%; height: 84px; object-fit: cover; display: block; background: var(--bg); }
+.att-ic { height: 84px; display: grid; place-items: center; color: var(--muted); background: var(--bg); }
+.att-ic .ic { width: 30px; height: 30px; }
+.att-name { font-size: 12px; padding: 5px 8px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.att-size { font-size: 11px; color: var(--muted); padding: 0 8px 6px; }
+.att.missing .att-size { color: var(--danger); }
+.att-tools { position: absolute; top: 4px; right: 4px; display: flex; gap: 2px; opacity: 0; background: var(--panel); border-radius: 6px; box-shadow: var(--shadow-sm); }
+.att:hover .att-tools, .att-tools:focus-within { opacity: 1; }
+.att-drop { font-size: 12.5px; color: var(--muted); padding: 12px; border: 1.5px dashed var(--line-2); border-radius: 8px; text-align: center; }
+body.dropping .detail { outline: 2px dashed var(--accent); outline-offset: 2px; }
+body.dropping .att-drop { border-color: var(--accent); color: var(--accent-text); }
+.detail .raw { margin-top: 0; background: var(--panel); }
+.d-sec > span, .d-sec .mini { white-space: nowrap; }
+.d-sec .hint { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
