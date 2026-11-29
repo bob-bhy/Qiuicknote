@@ -586,9 +586,12 @@
       const a = el.getBoundingClientRect();
       const b = target.getBoundingClientRect();
       const opt = (x, y) => ({ bubbles: true, clientX: x, clientY: y, button: 0, pointerType: 'mouse' });
-      el.dispatchEvent(new PointerEvent('pointerdown', opt(a.left + 60, a.top + 14)));
+      if (!el.isConnected || !target.isConnected) throw new Error('页面刚重画过，要拖的东西不在了');
+      el.dispatchEvent(new PointerEvent('pointerdown', opt(a.left + Math.min(60, a.width / 2), a.top + Math.min(14, a.height / 2))));
       for (let i = 1; i <= 6; i++) {
-        window.dispatchEvent(new PointerEvent('pointermove', opt(a.left + 60 + ((b.left + 30 - a.left - 60) * i) / 6, a.top + 14 + ((b.top + b.height / 2 - a.top - 14) * i) / 6)));
+        const x0 = a.left + Math.min(60, a.width / 2);
+        const y0 = a.top + Math.min(14, a.height / 2);
+        window.dispatchEvent(new PointerEvent('pointermove', opt(x0 + ((b.left + 30 - x0) * i) / 6, y0 + ((b.top + b.height / 2 - y0) * i) / 6)));
         await sleep(30);
       }
       window.dispatchEvent(new PointerEvent('pointerup', opt(b.left + 30, b.top + b.height / 2)));
@@ -605,13 +608,15 @@
     if (!cell) { document.querySelector('[data-act="cal-next"]').click(); await sleep(700); cell = document.querySelector(`.cal-day[data-date="${ymd(d)}"]`); }
     // 从「全部待办」拖不到日历，这里直接用后台命令把它放到那天，再在日历上拖到下一天
     await invoke('move_item', { id: it.id, to: 'date:' + ymd(d) });
-    await sleep(700);
-    const chip = document.querySelector(`.cal-day .chip[data-id="${it.id}"]`);
-    if (!chip) throw new Error('日历上没有这一条');
+    // 等日历按新数据重画完（改完后台会通知刷新，慢的电脑上要等一会儿），再拿格子
+    const chipOf = () => document.querySelector(`.cal-day .chip[data-id="${it.id}"]`);
+    for (let i = 0; i < 20 && !chipOf(); i++) await sleep(200);
+    await sleep(800);
+    if (!chipOf()) throw new Error('日历上没有这一条');
     const d2 = new Date(d.getTime() + 86400e3);
     const cell2 = document.querySelector(`.cal-day[data-date="${ymd(d2)}"]`);
     if (cell2) {
-      await dragTo(chip, cell2);
+      await dragTo(chipOf(), document.querySelector(`.cal-day[data-date="${ymd(d2)}"]`));
       got = (await invoke('list_items', { view: 'all', category: null, query: null })).find((i) => i.id === it.id);
       if (!got.due_at.startsWith(ymd(d2))) throw new Error('日历上拖到下一天没生效：' + got.due_at);
     }
