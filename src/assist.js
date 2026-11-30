@@ -31,12 +31,12 @@ function nudgeRow(n) {
     btns = `<button class="btn sm" data-act="nudge-follow" title="记一条「跟进 ${esc(n.code)}」，今天提醒">今天跟进</button>${later}`;
   } else if (n.kind === 'postponed') {
     main = `「${esc(n.title)}」已经往后推了 ${n.times} 次`;
-    sub = '一直推的话，先放进「稍后处理」，想好了再排时间';
-    btns = `<button class="btn sm" data-act="nudge-someday">放进稍后处理</button>${later}`;
+    sub = '一直推的话，先放进「待安排」，想好了再排时间';
+    btns = `<button class="btn sm" data-act="nudge-someday">放进待安排</button>${later}`;
   } else {
     main = `「${esc(n.title)}」已经过期 ${n.days} 天`;
-    sub = '做完了就打勾；暂时做不了就放进「稍后处理」';
-    btns = `<button class="btn sm" data-act="nudge-someday">放进稍后处理</button>${later}`;
+    sub = '做完了就打勾；暂时做不了就放进「待安排」';
+    btns = `<button class="btn sm" data-act="nudge-someday">放进待安排</button>${later}`;
   }
   return `<div class="nudge ${n.kind}" data-key="${esc(n.key)}"><span class="nd-ic">${icon(n.kind === 'code' ? 'clock' : 'bell')}</span>
     <div class="grow"><div class="nd-t">${main}</div>${sub ? `<div class="nd-s">${sub}</div>` : ''}</div><div class="nd-b">${btns}</div></div>`;
@@ -63,7 +63,7 @@ async function assistAction(act, btn) {
       if (a === 'follow') {
         state.flashId = id;
         toast('记好了：今天提醒你跟进', false, { icon: 'bell' });
-      } else if (a === 'someday') toast('已放进「稍后处理」');
+      } else if (a === 'someday') toast('已放进「待安排」');
       else toast('好的，一周内不再提醒这一条');
       return renderList();
     }

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="wg-root">
 <head>
   <meta charset="utf-8" />
   <title>随手记 · 今天</title>
@@ -10,9 +10,17 @@
     <div class="wg-head" data-tauri-drag-region>
       <span class="wg-title" data-tauri-drag-region id="wg-title">今天</span>
       <span class="sp" data-tauri-drag-region></span>
+      <button class="icon-btn xs" id="wg-look" title="换颜色、调透明度"></button>
       <button class="icon-btn xs" id="wg-pin" title="钉在最前面"></button>
       <button class="icon-btn xs" id="wg-open" title="打开随手记"></button>
-      <button class="icon-btn xs" id="wg-close" title="收起小窗（托盘菜单里「桌面小窗」可以再打开）"></button>
+      <button class="icon-btn xs" id="wg-fold" title="收成一条竖边（点一下再展开）"></button>
+      <button class="icon-btn xs" id="wg-close" title="关掉小窗（托盘菜单里「桌面小窗」可以再打开）"></button>
+    </div>
+    <div id="wg-pop" class="wg-pop" hidden>
+      <div class="wg-pop-t">颜色</div>
+      <div class="wg-swatches" id="wg-swatches"></div>
+      <div class="wg-pop-t">不透明度 <span id="wg-op-v"></span></div>
+      <input type="range" id="wg-op" min="30" max="100" step="5" />
     </div>
     <div class="wg-add">
       <input id="wg-inp" autocomplete="off" spellcheck="false" placeholder="记一条，回车保存" />
@@ -20,6 +28,10 @@
     </div>
     <div id="wg-list" class="wg-list"></div>
     <div id="wg-foot" class="wg-foot"></div>
+  </div>
+  <div id="wg-bar" class="wg-bar" title="点一下展开小窗，按住可以拖动">
+    <span class="wg-bar-n" id="wg-bar-n"></span>
+    <span class="wg-bar-grip"></span>
   </div>
   <script src="util.js"></script>
   <script src="widget.js"></script>

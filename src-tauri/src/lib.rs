@@ -171,23 +171,72 @@ fn create_windows(app: &AppHandle) -> tauri::Result<()> {
         .visible(false)
         .focused(false)
         .build()?;
-    let (top, rect) = {
+    let (top, rect, folded) = {
         let st = app.state::<AppState>();
         let s = st.settings.lock().unwrap();
-        (s.widget_top, s.widget_rect.clone())
+        (s.widget_top, s.widget_rect.clone(), s.widget_folded)
     };
     let w = WebviewWindowBuilder::new(app, "widget", WebviewUrl::App("widget.html".into()))
         .title("随手记 · 今天")
         .inner_size(300.0, 420.0)
-        .min_inner_size(240.0, 180.0)
+        .min_inner_size(WG_MIN.0, WG_MIN.1)
         .decorations(false)
+        .transparent(true)
+        .shadow(false)
         .skip_taskbar(true)
         .always_on_top(top)
         .visible(false)
         .focused(false)
         .build()?;
     place_widget(&w, &rect);
+    if folded {
+        fold_widget(&w, true);
+    }
     Ok(())
+}
+
+/// 收起来的竖边多大（逻辑像素）
+const WG_BAR: (f64, f64) = (22.0, 120.0);
+const WG_MIN: (f64, f64) = (240.0, 180.0);
+
+/// 小窗收成一条竖边 / 展开。小窗在屏幕右半边就贴着它的右边收、往左展开；在左半边反过来。
+/// 展开时用上次展开的大小，从竖边现在的位置展开（竖边拖到哪就在哪展开），不超出屏幕。
+fn fold_widget(w: &tauri::WebviewWindow, fold: bool) {
+    let sf = w.scale_factor().unwrap_or(1.0);
+    let (Ok(p), Ok(sz)) = (w.outer_position(), w.inner_size()) else { return };
+    let cw = sz.width as i32;
+    let mon = w.current_monitor().ok().flatten().or_else(|| w.primary_monitor().ok().flatten());
+    let (mx, my, mw, mh) = match &mon {
+        Some(m) => (m.position().x, m.position().y, m.size().width as i32, m.size().height as i32),
+        None => (0, 0, 1 << 20, 1 << 20),
+    };
+    let right = p.x + cw / 2 > mx + mw / 2;
+    if fold {
+        let (bw, bh) = ((WG_BAR.0 * sf).round() as i32, (WG_BAR.1 * sf).round() as i32);
+        // 先把最小尺寸放小，不然系统不让缩这么窄
+        let _ = w.set_min_size(Some(LogicalSize::new(WG_BAR.0, WG_BAR.1)));
+        let _ = w.set_size(tauri::PhysicalSize::new(bw as u32, bh as u32));
+        // Linux 上设成不能拉大小会把窗口固定在原来的大小，就不设了
+        #[cfg(not(target_os = "linux"))]
+        let _ = w.set_resizable(false);
+        let x = if right { p.x + cw - bw } else { p.x };
+        let _ = w.set_position(PhysicalPosition::new(x, p.y));
+    } else {
+        let rect = w.app_handle().state::<AppState>().settings.lock().unwrap().widget_rect.clone();
+        let (mut ew, mut eh) = match *rect.as_slice() {
+            [_, _, a, b] if a >= 160 && b >= 120 => (a, b),
+            _ => ((300.0 * sf) as i32, (420.0 * sf) as i32),
+        };
+        ew = ew.min(mw);
+        eh = eh.min(mh);
+        let x = if right { p.x + cw - ew } else { p.x };
+        let x = x.clamp(mx, (mx + mw - ew).max(mx));
+        let y = p.y.clamp(my, (my + mh - eh).max(my));
+        let _ = w.set_resizable(true);
+        let _ = w.set_size(tauri::PhysicalSize::new(ew as u32, eh as u32));
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+        let _ = w.set_min_size(Some(LogicalSize::new(WG_MIN.0, WG_MIN.1)));
+    }
 }
 
 /// 桌面小窗放回上次的位置；第一次用（或者那块屏幕已经拔掉了）放在主屏幕右上角
@@ -249,7 +298,13 @@ fn remember_widget_rect(w: &tauri::Window) {
     }
     let (Ok(p), Ok(sz)) = (w.outer_position(), w.inner_size()) else { return };
     let st = w.app_handle().state::<AppState>();
-    st.settings.lock().unwrap().widget_rect = vec![p.x, p.y, sz.width as i32, sz.height as i32];
+    let mut s = st.settings.lock().unwrap();
+    // 收成竖边时不记（记的是展开时的位置和大小）
+    if s.widget_folded || (sz.width as f64) < WG_MIN.0 * w.scale_factor().unwrap_or(1.0) - 1.0 {
+        return;
+    }
+    s.widget_rect = vec![p.x, p.y, sz.width as i32, sz.height as i32];
+    drop(s);
     *st.widget_dirty.lock().unwrap() = true;
 }
 
@@ -1191,7 +1246,7 @@ fn follow_code(db: &Connection, cats: &[String], code: &str, t: NaiveDateTime) -
 }
 
 /// 拖延提醒上的按钮。key：code:IL-SLA / item:12。
-/// act：later 先不管（一周内不再提醒）；follow 今天跟进（记一条「跟进 IL-SLA」）；someday 放进稍后处理
+/// act：later 先不管（一周内不再提醒）；follow 今天跟进（记一条「跟进 IL-SLA」）；someday 放进待安排
 #[tauri::command]
 fn nudge_act(app: AppHandle, st: State<AppState>, key: String, act: String) -> R<Option<i64>> {
     let t = now();
@@ -2128,7 +2183,7 @@ fn update_item(
     Ok(())
 }
 
-/// 把待办拖到左边栏、日历上。to：today 今天 / tomorrow 明天 / later 稍后处理 / date:YYYY-MM-DD 那一天 / cat:分类名
+/// 把待办拖到左边栏、日历上。to：today 今天 / tomorrow 明天 / later 待安排 / date:YYYY-MM-DD 那一天 / cat:分类名
 /// 原来有时刻的保留时刻（拖到今天而那个时刻已经过了，就今天 17:00，过了 16 点就一小时后）
 #[tauri::command]
 fn move_item(app: AppHandle, st: State<AppState>, id: i64, to: String) -> R<db::Item> {
@@ -2339,6 +2394,60 @@ fn widget_set(app: AppHandle, on: Option<bool>, top: Option<bool>) -> R<()> {
     set_widget(&app, on, top)
 }
 
+/// 桌面小窗的列表。extra：在小窗里记的（小窗自己记着 id）
+#[tauri::command]
+fn widget_items(st: State<AppState>, extra: Vec<i64>) -> R<Vec<db::Item>> {
+    let db = st.db.lock().unwrap();
+    db::widget_list(&db, &extra, now()).map_err(es)
+}
+
+/// 小窗收成一条竖边 / 展开
+#[tauri::command]
+fn widget_fold(app: AppHandle, st: State<AppState>, fold: bool) -> R<()> {
+    {
+        let mut s = st.settings.lock().unwrap();
+        if s.widget_folded == fold {
+            return Ok(());
+        }
+        s.widget_folded = fold;
+        settings::save(&st.settings_path, &s)?;
+    }
+    if let Some(w) = app.get_webview_window("widget") {
+        fold_widget(&w, fold);
+    }
+    let _ = app.emit("settings-changed", ());
+    Ok(())
+}
+
+/// 小窗的底色、不透明度：点了就生效
+#[tauri::command]
+fn widget_look(app: AppHandle, st: State<AppState>, color: Option<String>, opacity: Option<i64>) -> R<()> {
+    {
+        let mut s = st.settings.lock().unwrap();
+        if let Some(c) = color {
+            if !settings::WIDGET_COLORS.contains(&c.as_str()) {
+                return Err(format!("不认识的颜色：{c}"));
+            }
+            s.widget_color = c;
+        }
+        if let Some(o) = opacity {
+            s.widget_opacity = o.clamp(30, 100);
+        }
+        settings::save(&st.settings_path, &s)?;
+    }
+    let _ = app.emit("settings-changed", ());
+    Ok(())
+}
+
+/// 自检用：窗口内容区多大（逻辑像素）
+#[tauri::command]
+fn window_size(app: AppHandle, label: String) -> Option<(f64, f64)> {
+    let w = app.get_webview_window(&label)?;
+    let sf = w.scale_factor().ok()?;
+    let sz = w.inner_size().ok()?;
+    Some((sz.width as f64 / sf, sz.height as f64 / sf))
+}
+
 /// 自检用：窗口现在是不是显示着
 #[tauri::command]
 fn window_visible(app: AppHandle, label: String) -> bool {
@@ -2479,6 +2588,9 @@ fn save_settings(app: AppHandle, st: State<AppState>, mut s: settings::Settings)
     s.widget_on = old.widget_on;
     s.widget_top = old.widget_top;
     s.widget_rect = old.widget_rect.clone();
+    s.widget_folded = old.widget_folded;
+    s.widget_color = old.widget_color.clone();
+    s.widget_opacity = old.widget_opacity;
     // 外观在设置页里点了就生效（set_look），这里不覆盖
     s.theme = old.theme.clone();
     s.accent = old.accent.clone();
@@ -2766,6 +2878,10 @@ pub fn run() {
             hide_window,
             open_main,
             widget_set,
+            widget_items,
+            widget_fold,
+            widget_look,
+            window_size,
             set_look,
             wrapup_open,
             wrapup_alert,

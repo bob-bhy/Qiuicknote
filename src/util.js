@@ -42,7 +42,7 @@ function dayLabel(d) {
 }
 
 function fmtWhen(item) {
-  if (item.kind === 'none' || !item.due_at) return '稍后处理';
+  if (item.kind === 'none' || !item.due_at) return '待安排';
   const d = parseDt(item.due_at);
   return `${dayLabel(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}${item.kind === 'deadline' ? ' 前' : ''}`;
 }
@@ -110,6 +110,8 @@ const ICONS = {
   external: '<path d="M14 4.5h5.5V10"/><path d="M19.5 4.5L11 13"/><path d="M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>',
   file: '<path d="M6 3.5h8.5L19 8v12.5H6z"/><path d="M14 3.5V8h5"/>',
   award: '<circle cx="12" cy="9" r="5.5"/><path d="M8.8 13.5L7.5 21l4.5-2.5 4.5 2.5-1.3-7.5"/>',
+  palette: '<path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.2-1-1.6-1-2.6 0-.9.7-1.6 1.7-1.6h2a4 4 0 0 0 4-4c0-3.9-3.8-7.1-8.5-7.1z"/><circle cx="7.5" cy="11" r=".9"/><circle cx="10" cy="7.3" r=".9"/><circle cx="14.5" cy="7.3" r=".9"/>',
+  fold: '<path d="M5.5 12h13"/>',
 };
 
 function icon(name, cls = '') {
@@ -136,7 +138,7 @@ function targetView(it) {
   if (it.kind === 'none' || !it.due_at) return 'later';
   return parseDt(it.due_at) < startOfTomorrow() ? 'today' : 'upcoming';
 }
-const VIEW_NAMES = { today: '今天', upcoming: '接下来', calendar: '日历', later: '稍后处理', all: '全部待办', done: '已完成', review: '回顾', plan: '本周计划' };
+const VIEW_NAMES = { today: '今天', upcoming: '未来', calendar: '日历', later: '待安排', all: '全部待办', done: '已完成', review: '回顾', plan: '本周计划' };
 
 // 分组标题：今天 / 明天 · 11月30日 周一 / 12月2日 周三
 function dayTitle(d) {
@@ -152,7 +154,7 @@ function dayTitle(d) {
 
 // 输入时预览这句话会排到哪里
 function previewText(p) {
-  if (p.kind === 'none' || !p.due_at) return `${icon('inbox')}<span>放进「稍后处理」，不提醒</span>`;
+  if (p.kind === 'none' || !p.due_at) return `${icon('inbox')}<span>放进「待安排」，不提醒</span>`;
   const when = `${esc(fmtWhen(p))}${p.kind === 'remind' ? ' 提醒' : ''} · 放进「${VIEW_NAMES[targetView(p)]}」`;
   if (p.repeat) return `${icon('repeat')}<span>${esc(p.repeat)}重复 · 第一次 ${when}</span>`;
   return `${icon('clock')}<span>${when}</span>`;

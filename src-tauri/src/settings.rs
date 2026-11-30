@@ -25,7 +25,7 @@ pub struct Settings {
     pub autostart: bool,
     /// 主窗口固定在最前面
     pub main_on_top: bool,
-    /// 没写时间的待办：false 放进「稍后处理」不提醒（默认）；true 按今天 17:00 提醒
+    /// 没写时间的待办：false 放进「待安排」不提醒（默认）；true 按今天 17:00 提醒
     pub no_time_today: bool,
     /// 周计划的栏目（每周都用这一套）
     pub plan_sections: Vec<String>,
@@ -47,6 +47,12 @@ pub struct Settings {
     pub widget_top: bool,
     /// 桌面小窗上次的位置和大小（屏幕像素 x, y, 宽, 高）；空的放在右上角
     pub widget_rect: Vec<i32>,
+    /// 桌面小窗收成了一条竖边（点一下再展开）
+    pub widget_folded: bool,
+    /// 小窗底色：空的跟随浅色/深色；yellow / green / blue / pink / purple / dark
+    pub widget_color: String,
+    /// 小窗底色不透明度，30–100（%）；字不跟着变淡
+    pub widget_opacity: i64,
     /// 下班收尾：到点把今天没做完的列出来
     pub wrapup_on: bool,
     /// 几点弹，「18:00」
@@ -64,6 +70,9 @@ pub struct Settings {
     /// 字号：s 小 / m 标准 / l 大 / xl 特大
     pub font_size: String,
 }
+
+/// 小窗能选的底色（空的是跟随浅色/深色）
+pub const WIDGET_COLORS: [&str; 7] = ["", "yellow", "green", "blue", "pink", "purple", "dark"];
 
 /// 字号对应的缩放
 pub fn zoom_of(size: &str) -> f64 {
@@ -120,6 +129,9 @@ impl Default for Settings {
             widget_on: true,
             widget_top: false,
             widget_rect: Vec::new(),
+            widget_folded: false,
+            widget_color: String::new(),
+            widget_opacity: 100,
             wrapup_on: true,
             wrapup_time: "18:00".into(),
             wrapup_weekend: false,
@@ -166,6 +178,10 @@ pub fn load(path: &Path) -> Settings {
     if !["s", "m", "l", "xl"].contains(&s.font_size.as_str()) {
         s.font_size = "m".into();
     }
+    if !WIDGET_COLORS.contains(&s.widget_color.as_str()) {
+        s.widget_color = String::new();
+    }
+    s.widget_opacity = s.widget_opacity.clamp(30, 100);
     if !(1..=90).contains(&s.stale_days) {
         s.stale_days = 7;
     }
@@ -201,10 +217,11 @@ mod tests {
         assert_eq!(s.providers["openai"].model, "my-custom-model");
         // 新加的服务商补上
         assert_eq!(s.providers["gemini"].model, "gemini-4-hydrogen");
-        // 老设置文件没有这一项：默认放进稍后处理
+        // 老设置文件没有这一项：默认放进待安排
         assert!(!s.no_time_today);
         // 老设置文件没有桌面小窗：升级后默认打开
         assert!(s.widget_on && !s.widget_top && s.widget_rect.is_empty());
+        assert!(!s.widget_folded && s.widget_color.is_empty() && s.widget_opacity == 100);
         assert!(s.wrapup_on && s.wrapup_time == "18:00" && !s.wrapup_weekend);
         assert_eq!((s.theme.as_str(), s.accent.as_str(), s.font_size.as_str()), ("system", "blue", "m"));
         assert!(s.hotkey_main.is_empty() && s.hotkey_widget.is_empty());
