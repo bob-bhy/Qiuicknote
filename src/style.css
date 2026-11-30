@@ -940,3 +940,29 @@ body.widget #wg { height: 100vh; display: flex; flex-direction: column; border: 
 @media (prefers-reduced-motion: reduce) {
   .wg-it.flip-in, .wg-it.completing { animation: none; }
 }
+
+/* ---------- 下班收尾（提醒窗口里） ---------- */
+body.reminder .wu .t { display: flex; align-items: center; gap: 6px; }
+body.reminder .wu .t .ic { width: 16px; height: 16px; }
+.wu-list { margin: 0 0 10px; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.wu-row { display: flex; align-items: flex-start; gap: 8px; padding: 7px 8px; transition: opacity .2s, transform .2s; }
+.wu-row + .wu-row { border-top: 1px solid var(--line); }
+.wu-row .check { width: 17px; height: 17px; margin-top: 2px; }
+.wu-row .check .ic { width: 10px; height: 10px; }
+.wu-body { flex: 1; min-width: 0; }
+.wu-t { font-size: 13px; line-height: 18px; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.wu-w { font-size: 11.5px; color: var(--muted); margin-top: 1px; }
+.wu-w.od { color: var(--danger); }
+.wu-acts { display: flex; gap: 4px; flex-shrink: 0; margin-top: 1px; }
+.wu-acts .mini { height: 22px; padding: 0 7px; font-size: 11.5px; }
+.wu-acts .mini.ghost { border-color: transparent; color: var(--muted); }
+.wu-acts .mini.ghost:hover { color: var(--danger); border-color: var(--danger); }
+.wu-row.dropped { align-items: center; color: var(--muted); }
+.wu-row.dropped .wu-t { flex: 1; }
+.wu-st { font-size: 11.5px; }
+.wu-row.wu-away { opacity: 0; transform: translateX(24px); }
+.wu-row.rem-done { opacity: 0; transform: scale(.96); }
+.wu-row.rem-done .check { background: var(--ok); border-color: var(--ok); color: #fff; }
+body.reminder .wu-all .t { color: var(--ok); }
+
+.switch-row input.time { width: 92px; height: 26px; padding: 0 6px; margin: 0 2px; font: inherit; }

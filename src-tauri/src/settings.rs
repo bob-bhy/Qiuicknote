@@ -47,6 +47,12 @@ pub struct Settings {
     pub widget_top: bool,
     /// 桌面小窗上次的位置和大小（屏幕像素 x, y, 宽, 高）；空的放在右上角
     pub widget_rect: Vec<i32>,
+    /// 下班收尾：到点把今天没做完的列出来
+    pub wrapup_on: bool,
+    /// 几点弹，「18:00」
+    pub wrapup_time: String,
+    /// 周末也弹
+    pub wrapup_weekend: bool,
 }
 
 /// 默认的周计划栏目，照 Excel「本周工作台」
@@ -94,6 +100,9 @@ impl Default for Settings {
             widget_on: true,
             widget_top: false,
             widget_rect: Vec::new(),
+            wrapup_on: true,
+            wrapup_time: "18:00".into(),
+            wrapup_weekend: false,
         }
     }
 }
@@ -122,6 +131,7 @@ pub fn load(path: &Path) -> Settings {
     if s.hotkey.trim().is_empty() {
         s.hotkey = Settings::default().hotkey;
     }
+    s.wrapup_time = crate::wrapup::parse_time(&s.wrapup_time).format("%H:%M").to_string();
     if !(1..=90).contains(&s.stale_days) {
         s.stale_days = 7;
     }
@@ -161,6 +171,7 @@ mod tests {
         assert!(!s.no_time_today);
         // 老设置文件没有桌面小窗：升级后默认打开
         assert!(s.widget_on && !s.widget_top && s.widget_rect.is_empty());
+        assert!(s.wrapup_on && s.wrapup_time == "18:00" && !s.wrapup_weekend);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
