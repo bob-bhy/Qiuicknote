@@ -27,7 +27,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use timeparse::{parse_dt, Kind};
 
 pub struct AppState {
@@ -333,10 +333,90 @@ fn set_autostart(app: &AppHandle, on: bool) -> R<()> {
     r.map_err(|e| format!("系统没让改开机启动：{e}"))
 }
 
-fn register_hotkey(app: &AppHandle, hotkey: &str) -> R<()> {
+/// 注册好的快捷键各是做什么的：(快捷键 id, capture / main / widget)
+static HOTKEYS: Mutex<Vec<(u32, &'static str)>> = Mutex::new(Vec::new());
+
+/// 注册三个快捷键：记一条、打开主窗口、桌面小窗（后两个空着就不用）。
+/// 能注册的都注册上，有注册不上的返回第一个原因。
+fn register_hotkeys(app: &AppHandle, capture: &str, main: &str, widget: &str) -> R<()> {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
-    gs.register(hotkey).map_err(es)
+    let mut map: Vec<(u32, &'static str)> = Vec::new();
+    let mut err: Option<String> = None;
+    for (k, act, label) in [(capture, "capture", "记一条"), (main, "main", "打开主窗口"), (widget, "widget", "桌面小窗")] {
+        let k = k.trim();
+        if k.is_empty() {
+            continue;
+        }
+        let r = k
+            .parse::<Shortcut>()
+            .map_err(|e| format!("「{label}」的快捷键 {k} 认不出来：{e}"))
+            .and_then(|sc| {
+                if map.iter().any(|(id, _)| *id == sc.id()) {
+                    return Err(format!("「{label}」的快捷键 {k} 和别的快捷键重复了"));
+                }
+                gs.register(sc).map_err(|e| format!("「{label}」的快捷键 {k} 没能启用，可能被别的软件占用了：{e}"))?;
+                Ok(sc.id())
+            });
+        match r {
+            Ok(id) => map.push((id, act)),
+            Err(e) => {
+                err.get_or_insert(e);
+            }
+        }
+    }
+    *HOTKEYS.lock().unwrap() = map;
+    err.map_or(Ok(()), Err)
+}
+
+fn on_hotkey(app: &AppHandle, id: u32) {
+    let act = HOTKEYS.lock().unwrap().iter().find(|(i, _)| *i == id).map(|(_, a)| *a).unwrap_or("capture");
+    match act {
+        "main" => {
+            let shown = app.get_webview_window("main").map(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false)).unwrap_or(false);
+            if shown {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            } else {
+                show_main(app);
+            }
+        }
+        "widget" => {
+            let on = !app.state::<AppState>().settings.lock().unwrap().widget_on;
+            let _ = set_widget(app, Some(on), None);
+            if on {
+                if let Some(w) = app.get_webview_window("widget") {
+                    let _ = w.set_focus();
+                }
+            }
+        }
+        _ => show_capture(app),
+    }
+}
+
+fn zoom(app: &AppHandle) -> f64 {
+    settings::zoom_of(&app.state::<AppState>().settings.lock().unwrap().font_size)
+}
+
+/// 外观：字号（整个页面按比例缩放）、浅色 / 深色（窗口标题栏也跟着变）
+fn apply_look(app: &AppHandle) {
+    let (z, theme) = {
+        let st = app.state::<AppState>();
+        let s = st.settings.lock().unwrap();
+        (settings::zoom_of(&s.font_size), s.theme.clone())
+    };
+    let theme = match theme.as_str() {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    for label in ["main", "capture", "reminder", "widget"] {
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.set_zoom(z);
+            let _ = w.set_theme(theme);
+        }
+    }
 }
 
 // ---------- AI ----------
@@ -1542,12 +1622,15 @@ fn fit_capture(app: AppHandle, height: f64) -> R<()> {
 }
 
 fn size_capture(w: &tauri::WebviewWindow, h: f64) -> R<()> {
+    // 字号调大了，窗口跟着按比例放大
+    let z = zoom(w.app_handle());
+    let h = h * z;
     if (w.inner_size().map(|s| s.height as f64 / w.scale_factor().unwrap_or(1.0)).unwrap_or(0.0) - h).abs() < 1.0 {
         return Ok(());
     }
     // Linux 上不能调整大小的窗口改不了尺寸，临时放开
     let _ = w.set_resizable(true);
-    let r = w.set_size(LogicalSize::new(620.0, h)).map_err(es);
+    let r = w.set_size(LogicalSize::new(620.0 * z, h)).map_err(es);
     let _ = w.set_resizable(false);
     r
 }
@@ -2226,6 +2309,30 @@ fn wrapup_act(app: AppHandle, st: State<AppState>, act: String) -> R<usize> {
     Ok(ids.len())
 }
 
+/// 外观：点了就生效，所有窗口一起变
+#[tauri::command]
+fn set_look(app: AppHandle, st: State<AppState>, theme: Option<String>, accent: Option<String>, font_size: Option<String>) -> R<()> {
+    {
+        let mut s = st.settings.lock().unwrap();
+        if let Some(v) = theme {
+            s.theme = v;
+        }
+        if let Some(v) = accent {
+            s.accent = v;
+        }
+        if let Some(v) = font_size {
+            s.font_size = v;
+        }
+        settings::save(&st.settings_path, &s)?;
+        // 不认识的值改回默认
+        let fixed = settings::load(&st.settings_path);
+        (s.theme, s.accent, s.font_size) = (fixed.theme, fixed.accent, fixed.font_size);
+    }
+    apply_look(&app);
+    let _ = app.emit("settings-changed", ());
+    Ok(())
+}
+
 /// 桌面小窗：on 打开/收起，top 钉在最前面
 #[tauri::command]
 fn widget_set(app: AppHandle, on: Option<bool>, top: Option<bool>) -> R<()> {
@@ -2249,12 +2356,13 @@ fn open_item(app: AppHandle, id: i64) {
 #[tauri::command]
 fn fit_reminder(app: AppHandle, height: f64) -> R<()> {
     let w = app.get_webview_window("reminder").ok_or("找不到提醒窗口")?;
-    let h = height.clamp(120.0, 560.0);
-    w.set_size(LogicalSize::new(380.0, h)).map_err(es)?;
+    let z = zoom(&app);
+    let (wd, h) = (380.0 * z, height.clamp(120.0, 560.0) * z);
+    w.set_size(LogicalSize::new(wd, h)).map_err(es)?;
     if let Ok(Some(m)) = w.primary_monitor() {
         let sf = m.scale_factor();
         let (ms, mp) = (m.size(), m.position());
-        let (pw, ph) = ((380.0 * sf) as i32, (h * sf) as i32);
+        let (pw, ph) = ((wd * sf) as i32, (h * sf) as i32);
         let x = mp.x + ms.width as i32 - pw - (16.0 * sf) as i32;
         let y = mp.y + ms.height as i32 - ph - (72.0 * sf) as i32;
         let _ = w.set_position(PhysicalPosition::new(x, y));
@@ -2371,11 +2479,18 @@ fn save_settings(app: AppHandle, st: State<AppState>, mut s: settings::Settings)
     s.widget_on = old.widget_on;
     s.widget_top = old.widget_top;
     s.widget_rect = old.widget_rect.clone();
+    // 外观在设置页里点了就生效（set_look），这里不覆盖
+    s.theme = old.theme.clone();
+    s.accent = old.accent.clone();
+    s.font_size = old.font_size.clone();
     let autostart_changed = s.autostart != old.autostart;
-    if s.hotkey != old.hotkey {
-        if let Err(e) = register_hotkey(&app, &s.hotkey) {
-            let _ = register_hotkey(&app, &old.hotkey);
-            return Err(format!("快捷键 {} 设置失败（可能被别的软件占用）：{e}", s.hotkey));
+    if (&s.hotkey, &s.hotkey_main, &s.hotkey_widget) != (&old.hotkey, &old.hotkey_main, &old.hotkey_widget) {
+        if s.hotkey.trim().is_empty() {
+            return Err("「记一条」的快捷键不能空着".into());
+        }
+        if let Err(e) = register_hotkeys(&app, &s.hotkey, &s.hotkey_main, &s.hotkey_widget) {
+            let _ = register_hotkeys(&app, &old.hotkey, &old.hotkey_main, &old.hotkey_widget);
+            return Err(e);
         }
         *st.hotkey_error.lock().unwrap() = None;
     }
@@ -2385,6 +2500,7 @@ fn save_settings(app: AppHandle, st: State<AppState>, mut s: settings::Settings)
     if autostart_changed {
         let _ = set_autostart(&app, auto);
     }
+    let _ = app.emit("settings-changed", ());
     {
         let db = st.db.lock().unwrap();
         let _ = db::requeue_ai(&db);
@@ -2472,9 +2588,9 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        show_capture(app);
+                        on_hotkey(app, shortcut.id());
                     }
                 })
                 .build(),
@@ -2496,6 +2612,7 @@ pub fn run() {
             let clip_state = Arc::new(Mutex::new(clip::ClipState::default()));
             clip::start(clip_state.clone());
             let (hotkey, autostart, on_top) = (s.hotkey.clone(), s.autostart, s.main_on_top);
+            let (hk_main, hk_widget) = (s.hotkey_main.clone(), s.hotkey_widget.clone());
             app.manage(AppState {
                 db: Mutex::new(conn),
                 settings: Mutex::new(s),
@@ -2514,15 +2631,15 @@ pub fn run() {
             });
 
             let handle = app.handle().clone();
-            if let Err(e) = register_hotkey(&handle, &hotkey) {
+            if let Err(e) = register_hotkeys(&handle, &hotkey, &hk_main, &hk_widget) {
                 eprintln!("快捷键注册失败：{e}");
-                *handle.state::<AppState>().hotkey_error.lock().unwrap() =
-                    Some(format!("快捷键 {hotkey} 没能启用，可能被别的软件占用了。请到设置里换一个。"));
+                *handle.state::<AppState>().hotkey_error.lock().unwrap() = Some(format!("{e}。请到设置里换一个。"));
             }
             if autostart {
                 let _ = app.autolaunch().enable();
             }
             create_windows(&handle)?;
+            apply_look(&handle);
             build_tray(&handle)?;
             if on_top {
                 if let Some(w) = app.get_webview_window("main") {
@@ -2649,6 +2766,7 @@ pub fn run() {
             hide_window,
             open_main,
             widget_set,
+            set_look,
             wrapup_open,
             wrapup_alert,
             wrapup_act,

@@ -728,6 +728,56 @@
     for (const x of [a, c]) await invoke('delete_item', { id: x.id });
     return res.log.join(' · ');
   });
+  await step('外观：深色、主题色、字号，点了就生效', async () => {
+    document.querySelector('#side .nav[data-view="settings"]').click();
+    await sleep(700);
+    const css = (k) => getComputedStyle(document.documentElement).getPropertyValue(k).trim().toLowerCase();
+    const click = async (look, v) => {
+      const b = document.querySelector(`[data-look="${look}"][data-v="${v}"]`);
+      if (!b) throw new Error('设置页里没有外观按钮 ' + look + '=' + v);
+      b.click();
+      await sleep(600);
+    };
+    const w0 = window.innerWidth;
+    await click('theme', 'dark');
+    if (css('--bg') !== '#17181a') throw new Error('选了深色，背景还是 ' + css('--bg'));
+    await click('accent', 'green');
+    if (css('--accent') !== '#3fbf6f') throw new Error('深色下选绿色，主色是 ' + css('--accent'));
+    await click('theme', 'light');
+    if (css('--bg') !== '#fbfbfa' || css('--accent') !== '#16a34a') throw new Error('浅色下：' + css('--bg') + ' ' + css('--accent'));
+    await click('font_size', 'l');
+    const s = await invoke('get_settings');
+    if (s.theme !== 'light' || s.accent !== 'green' || s.font_size !== 'l') throw new Error('没存上：' + [s.theme, s.accent, s.font_size]);
+    let w1 = window.innerWidth;
+    for (let i = 0; i < 10 && w1 >= w0; i++) { await sleep(200); w1 = window.innerWidth; }
+    const zoomed = w1 < w0 ? `页面放大了（${w0}→${w1}）` : '页面宽度没变';
+    await click('font_size', 'm');
+    await click('accent', 'blue');
+    await click('theme', 'system');
+    if (document.documentElement.dataset.theme || css('--accent') === '#16a34a') throw new Error('改回默认没生效');
+    if (w1 >= w0) throw new Error('选了大字号，' + zoomed);
+    return zoomed;
+  });
+  await step('快捷键：按键录入、三个快捷键、重复的不让存', async () => {
+    const inp = document.getElementById('s-hotkey-main');
+    if (!inp) throw new Error('设置页里没有「打开主窗口」的快捷键');
+    inp.focus();
+    inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: !IS_MAC, metaKey: IS_MAC, altKey: true, bubbles: true }));
+    if (inp.dataset.raw !== 'CommandOrControl+Alt+K') throw new Error('录到的是 ' + inp.dataset.raw);
+    const label = inp.value;
+    const base = await invoke('get_settings');
+    await invoke('save_settings', { s: { ...base, hotkey_main: 'CommandOrControl+Alt+K', hotkey_widget: 'CommandOrControl+Alt+J' } });
+    const got = await invoke('get_settings');
+    if (got.hotkey_main !== 'CommandOrControl+Alt+K' || got.hotkey_widget !== 'CommandOrControl+Alt+J') throw new Error('没存上');
+    let dup = '';
+    try { await invoke('save_settings', { s: { ...got, hotkey_widget: 'CommandOrControl+Alt+K' } }); } catch (e) { dup = String(e); }
+    if (!dup.includes('重复')) throw new Error('重复的快捷键也存进去了：' + dup);
+    if ((await invoke('get_settings')).hotkey_widget !== 'CommandOrControl+Alt+J') throw new Error('存失败了却改了设置');
+    await invoke('save_settings', { s: { ...got, hotkey_main: '', hotkey_widget: '' } });
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await sleep(500);
+    return '显示成 ' + label;
+  });
   await step('list rendered', async () => {
     const n = document.querySelectorAll('#list .item').length;
     if (!n) throw new Error('列表没显示');

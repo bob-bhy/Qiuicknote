@@ -182,3 +182,75 @@ function repeatRule(kind, due) {
   if (kind === 'yearly') return `yearly:${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   return '';
 }
+
+// ---------- 外观：浅色 / 深色、主题色（字号由后台按比例缩放整个页面） ----------
+// 每种主题色：[浅色下的 主色, 深一点, 浅底, 文字], [深色下的 …]
+const ACCENTS = {
+  blue: null,
+  green: [['#16a34a', '#15803d', '#e8f6ee', '#15803d'], ['#3fbf6f', '#52cc7f', '#1b3326', '#6ad995']],
+  purple: [['#7c4dff', '#6a3df0', '#f1edff', '#5b34d6'], ['#a48bff', '#b39dff', '#2c2547', '#bfaeff']],
+  orange: [['#ea7a1a', '#d56a0c', '#fdf1e6', '#b85a08'], ['#f59b4c', '#f7aa64', '#3a2a1b', '#f8b77a']],
+  pink: [['#e0457b', '#cc3468', '#fdedf3', '#b92c5c'], ['#f07aa2', '#f38db0', '#3d2230', '#f5a3bf']],
+  graphite: [['#475569', '#334155', '#eef1f5', '#334155'], ['#94a3b8', '#a8b5c7', '#262b33', '#c0cad8']],
+};
+const ACCENT_NAMES = [['blue', '蓝'], ['green', '绿'], ['purple', '紫'], ['orange', '橙'], ['pink', '粉'], ['graphite', '石墨']];
+let lookNow = { theme: 'system', accent: 'blue' };
+const darkMq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+function isDark() {
+  return lookNow.theme === 'dark' || (lookNow.theme !== 'light' && !!(darkMq && darkMq.matches));
+}
+
+function applyLook(s) {
+  if (s) lookNow = { theme: s.theme || 'system', accent: s.accent || 'blue' };
+  const root = document.documentElement;
+  if (lookNow.theme === 'system') delete root.dataset.theme;
+  else root.dataset.theme = lookNow.theme;
+  root.dataset.accent = lookNow.accent;
+  const set = ACCENTS[lookNow.accent];
+  for (const k of ['--accent', '--accent-2', '--accent-soft', '--accent-text', '--ring']) root.style.removeProperty(k);
+  if (!set) return;
+  const [a, a2, soft, text] = set[isDark() ? 1 : 0];
+  const rgb = [1, 3, 5].map((i) => parseInt(a.slice(i, i + 2), 16)).join(', ');
+  root.style.setProperty('--accent', a);
+  root.style.setProperty('--accent-2', a2);
+  root.style.setProperty('--accent-soft', soft);
+  root.style.setProperty('--accent-text', text);
+  root.style.setProperty('--ring', `0 0 0 3px rgba(${rgb}, ${isDark() ? 0.25 : 0.18})`);
+}
+
+if (darkMq && darkMq.addEventListener) darkMq.addEventListener('change', () => applyLook());
+if (window.__TAURI__) {
+  window.__TAURI__.core.invoke('get_settings').then(applyLook).catch(() => {});
+  window.__TAURI__.event.listen('settings-changed', () => window.__TAURI__.core.invoke('get_settings').then(applyLook).catch(() => {}));
+}
+
+// ---------- 快捷键：按下的键 ↔ 设置里存的写法 ----------
+// 存的写法给后台注册用，比如 CommandOrControl+Shift+Space；显示时换成 ⌘⇧Space / Ctrl+Shift+Space
+function hotkeyFromEvent(e) {
+  const c = e.code || '';
+  let key = '';
+  if (/^Key[A-Z]$/.test(c)) key = c.slice(3);
+  else if (/^Digit[0-9]$/.test(c)) key = c.slice(5);
+  else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(c)) key = c;
+  else if (c === 'Space') key = 'Space';
+  else if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Backquote', 'Minus', 'Equal', 'Comma', 'Period', 'Slash', 'Semicolon', 'Quote', 'BracketLeft', 'BracketRight', 'Backslash'].includes(c)) key = c;
+  if (!key) return null;
+  const mods = [];
+  if (IS_MAC ? e.metaKey : e.ctrlKey) mods.push('CommandOrControl');
+  if (IS_MAC && e.ctrlKey) mods.push('Control');
+  if (!IS_MAC && e.metaKey) mods.push('Super');
+  if (e.altKey) mods.push('Alt');
+  if (e.shiftKey) mods.push('Shift');
+  // 单独一个字母、数字会挡住平时打字：至少要一个 Ctrl / ⌘ / Alt（F1–F24 例外）
+  if (!mods.some((m) => m !== 'Shift') && !/^F\d+$/.test(key)) return '';
+  return [...mods, key].join('+');
+}
+
+function hotkeyLabel(raw) {
+  if (!raw) return '';
+  const names = { CommandOrControl: IS_MAC ? '⌘' : 'Ctrl', CmdOrCtrl: IS_MAC ? '⌘' : 'Ctrl', Command: '⌘', Cmd: '⌘', Control: IS_MAC ? '⌃' : 'Ctrl', Ctrl: IS_MAC ? '⌃' : 'Ctrl', Alt: IS_MAC ? '⌥' : 'Alt', Option: '⌥', Shift: IS_MAC ? '⇧' : 'Shift', Super: 'Win',
+    Space: '空格', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Enter: '回车', Backquote: '`', Minus: '-', Equal: '=', Comma: ',', Period: '.', Slash: '/', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']', Backslash: '\\' };
+  const parts = raw.split('+').map((p) => names[p] || p);
+  return IS_MAC ? parts.join('') : parts.join(' + ');
+}
