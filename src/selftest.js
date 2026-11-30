@@ -535,8 +535,12 @@
   await step('今日聚焦：挑一件、换一件、做完', async () => {
     const it = await invoke('add_item', { raw: '今天 23:59 前给 RT-NV 付尾款', onDate: null });
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(1000);
-    let card = document.querySelector('#list .focus');
+    // Mac 的测试机慢：今日聚焦要等后台挑好才画出来，多等一会
+    let card = null;
+    for (let i = 0; i < 25 && !card; i++) {
+      await sleep(400);
+      card = document.querySelector('#list .focus');
+    }
     if (!card) throw new Error('今天页没有今日聚焦');
     if (!card.textContent.includes('RT-NV')) {
       // 前面的步骤可能留下了更急的事：换到它为止
