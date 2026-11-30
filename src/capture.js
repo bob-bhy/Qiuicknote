@@ -160,3 +160,6 @@ document.getElementById('cap-panel').addEventListener('click', () => setTimeout(
 
 // 点到别处就收起；录音时不收（第一次用麦克风系统会弹窗问权限）
 window.addEventListener('blur', () => { if (!busy && !mic.active) hide(); });
+
+// 不弹浏览器的右键菜单（输入框里保留剪切、复制、粘贴）
+document.addEventListener('contextmenu', (e) => { if (!(e.target.closest && e.target.closest('input, textarea'))) e.preventDefault(); });

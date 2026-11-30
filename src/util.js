@@ -72,6 +72,7 @@ const ICONS = {
   mic: '<rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/>',
   upcoming: '<path d="M4 6.5h9M4 12h6M4 17.5h9"/><path d="M15.5 8.5L19.5 12l-4 3.5"/>',
+  week7: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M7.5 14.5h9M13.5 12l3 2.5-3 2.5"/>',
   calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M8 13.5h.01M12 13.5h.01M16 13.5h.01M8 17h.01M12 17h.01"/>',
   inbox: '<path d="M21 12.5h-5.5l-1.8 2.8h-3.4l-1.8-2.8H3"/><path d="M6.2 5h11.6L21 12.5V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5.5z"/>',
   layers: '<path d="M12 3.5l8.5 4.6L12 12.7 3.5 8.1z"/><path d="M3.5 12.2l8.5 4.6 8.5-4.6"/><path d="M3.5 16.2l8.5 4.6 8.5-4.6"/>',
@@ -138,7 +139,7 @@ function targetView(it) {
   if (it.kind === 'none' || !it.due_at) return 'later';
   return parseDt(it.due_at) < startOfTomorrow() ? 'today' : 'upcoming';
 }
-const VIEW_NAMES = { today: '今天', upcoming: '未来', calendar: '日历', later: '待安排', all: '全部待办', done: '已完成', review: '回顾', plan: '本周计划' };
+const VIEW_NAMES = { today: '今天', next7: '未来7天', upcoming: '未来', calendar: '日历', later: '待安排', all: '全部待办', done: '已完成', review: '回顾', plan: '本周计划' };
 
 // 分组标题：今天 / 明天 · 11月30日 周一 / 12月2日 周三
 function dayTitle(d) {

@@ -249,6 +249,12 @@ pub fn list(
             args.push(tomorrow);
             order = "pinned DESC, COALESCE(due_at, '9999') ASC";
         }
+        "next7" => {
+            // 未来 7 天：已过期的 + 今天起 7 天内（今天到第 7 天的 24 点前）
+            where_.push("done = 0 AND kind != 'none' AND due_at < ?".into());
+            args.push(fmt_dt(day0 + Duration::days(7)));
+            order = "due_at ASC, pinned DESC";
+        }
         "upcoming" | "week" => {
             where_.push("done = 0 AND kind != 'none' AND due_at IS NOT NULL".into());
             order = "due_at ASC, pinned DESC";
@@ -293,6 +299,8 @@ pub struct Counts {
     pub today: i64,
     pub overdue: i64,
     pub upcoming: i64,
+    /// 未来 7 天（含今天和已过期的）
+    pub next7: i64,
     pub later: i64,
     /// 每个分类下没完成的条数
     pub categories: std::collections::BTreeMap<String, i64>,
@@ -316,6 +324,7 @@ pub fn counts(conn: &Connection, now: NaiveDateTime) -> rusqlite::Result<Counts>
         today: one("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at < ?", vec![tomorrow])?,
         overdue: overdue_count(conn, now)?,
         upcoming: one("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at IS NOT NULL", vec![])?,
+        next7: one("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at < ?", vec![fmt_dt(day0 + Duration::days(7))])?,
         later: one("SELECT COUNT(*) FROM items WHERE done = 0 AND (kind = 'none' OR due_at IS NULL)", vec![])?,
         categories,
     })
@@ -885,6 +894,10 @@ mod tests {
         assert_eq!(later[0].raw, "提醒我 L-SLA-261126-FT 得发货了");
         let n = counts(&c, t0).unwrap();
         assert_eq!((n.today, n.overdue, n.upcoming, n.later), (1, 0, 3, 1));
+        // 未来 7 天：11-29 起 7 天内（下周三 12-02 在内，1 月 5 号不在）
+        let n7 = list(&c, "next7", None, None, t0).unwrap();
+        assert_eq!(n7.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(), ["今天晚上8点发货", "AE-HPC 下周三提醒我跟进一下"]);
+        assert_eq!(n.next7, 2);
     }
 
     #[test]
