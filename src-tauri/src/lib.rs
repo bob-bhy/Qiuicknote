@@ -14,6 +14,7 @@ mod settings;
 mod timeparse;
 mod update;
 mod voice;
+mod wrapup;
 
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, Timelike};
 use rusqlite::Connection;
@@ -269,10 +270,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let auto = CheckMenuItem::with_id(app, "autostart", "开机自动启动", true, autostart, None::<&str>)?;
     let widget_on = app.state::<AppState>().settings.lock().unwrap().widget_on;
     let widget = CheckMenuItem::with_id(app, "widget", "桌面小窗", true, widget_on, None::<&str>)?;
+    let wrap = MenuItem::with_id(app, "wrapup", "下班收尾", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出（退出后不再提醒）", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&status, &sep1, &capture, &open, &widget, &auto, &sep2, &quit])?;
+    let menu = Menu::with_items(app, &[&status, &sep1, &capture, &open, &wrap, &widget, &auto, &sep2, &quit])?;
     {
         let st = app.state::<AppState>();
         *st.tray_status.lock().unwrap() = Some(status);
@@ -286,6 +288,9 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, e| match e.id.as_ref() {
             "capture" => show_capture(app),
             "open" => show_main(app),
+            "wrapup" => {
+                let _ = open_wrapup(app);
+            }
             "widget" => {
                 let on = !app.state::<AppState>().settings.lock().unwrap().widget_on;
                 let _ = set_widget(app, Some(on), None);
@@ -413,9 +418,9 @@ async fn run_ai(app: AppHandle, id: i64) {
 fn tick(app: &AppHandle) {
     let st = app.state::<AppState>();
     let t = now();
-    let (mon, fri, brief_on) = {
+    let (mon, fri, brief_on, wrap) = {
         let s = st.settings.lock().unwrap();
-        (s.plan_monday, s.plan_friday, s.brief_on)
+        (s.plan_monday, s.plan_friday, s.brief_on, (s.wrapup_on, wrapup::parse_time(&s.wrapup_time), s.wrapup_weekend))
     };
     run_daily_backup(app, t);
     save_widget_rect(app);
@@ -428,6 +433,9 @@ fn tick(app: &AppHandle) {
         }
         let _ = plan::ensure_carry(&db, t);
         let prompted = plan::fire_prompts(&db, t, mon, fri).unwrap_or(false);
+        // 下班收尾（自检时不按时间弹，由自检自己打开）
+        let wrap = selftest_path().is_none() && wrapup::check(&db, t, wrap.0, wrap.1, wrap.2).unwrap_or(false);
+        let prompted = prompted || wrap;
         (!due.is_empty() || prompted, db::pending_ai(&db, t).unwrap_or_default())
     };
     if fired {
@@ -2176,6 +2184,48 @@ fn open_main(app: AppHandle) {
     show_main(&app);
 }
 
+/// 现在就收尾：在右下角弹出今天没做完的
+fn open_wrapup(app: &AppHandle) -> R<()> {
+    {
+        let st = app.state::<AppState>();
+        let db = st.db.lock().unwrap();
+        wrapup::set_state(&db, now().date(), "alert").map_err(es)?;
+    }
+    ping_reminder(app);
+    Ok(())
+}
+
+#[tauri::command]
+fn wrapup_open(app: AppHandle) -> R<()> {
+    open_wrapup(&app)
+}
+
+/// 提醒窗口里要显示的下班收尾
+#[tauri::command]
+fn wrapup_alert(st: State<AppState>) -> R<Option<wrapup::Wrapup>> {
+    let db = st.db.lock().unwrap();
+    wrapup::alert(&db, now()).map_err(es)
+}
+
+/// 收尾卡片上的按钮：close 收完了；tomorrow 剩下的全部推到明天再收起
+#[tauri::command]
+fn wrapup_act(app: AppHandle, st: State<AppState>, act: String) -> R<usize> {
+    let t = now();
+    let ids: Vec<i64> = {
+        let db = st.db.lock().unwrap();
+        if act == "tomorrow" { wrapup::left_today(&db, t).map_err(es)?.iter().map(|i| i.id).collect() } else { Vec::new() }
+    };
+    for id in &ids {
+        move_item(app.clone(), app.state::<AppState>(), *id, "tomorrow".into())?;
+    }
+    {
+        let db = st.db.lock().unwrap();
+        wrapup::set_state(&db, t.date(), "done").map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(ids.len())
+}
+
 /// 桌面小窗：on 打开/收起，top 钉在最前面
 #[tauri::command]
 fn widget_set(app: AppHandle, on: Option<bool>, top: Option<bool>) -> R<()> {
@@ -2599,6 +2649,9 @@ pub fn run() {
             hide_window,
             open_main,
             widget_set,
+            wrapup_open,
+            wrapup_alert,
+            wrapup_act,
             window_visible,
             open_item,
             fit_reminder,

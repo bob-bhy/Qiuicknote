@@ -700,6 +700,34 @@
     await invoke('delete_item', { id: res.id });
     return res.log.join(' · ');
   });
+  await step('下班收尾：列出没做完的，明天 / 本周 / 不做了 / 收起', async () => {
+    const { listen, emit } = window.__TAURI__.event;
+    const a = await invoke('add_item', { raw: '今天 23:56 WU-AAA 收尾推明天', onDate: null });
+    const b = await invoke('add_item', { raw: '今天 23:56 WU-BBB 收尾不做了', onDate: null });
+    const c = await invoke('add_item', { raw: '今天 23:56 WU-CCC 收尾推本周', onDate: null });
+    await invoke('wrapup_open');
+    const w = await invoke('wrapup_alert');
+    if (!w || ![a, b, c].every((x) => w.items.some((i) => i.id === x.id))) throw new Error('收尾里没列全：' + JSON.stringify(w && w.items.map((i) => i.title)));
+    let shown = false;
+    for (let i = 0; i < 15 && !shown; i++) { await sleep(200); shown = await invoke('window_visible', { label: 'reminder' }); }
+    let un;
+    const res = await new Promise((resolve, reject) => {
+      listen('reminder-selftest-result', (e) => resolve(e.payload)).then((f) => { un = f; });
+      setTimeout(() => reject(new Error('提醒窗口 8 秒内没回话')), 8000);
+      setTimeout(() => emit('reminder-selftest', { steps: [['WU-AAA', 'tomorrow'], ['WU-CCC', 'week'], ['WU-BBB', 'drop']], close: true }), 300);
+    }).finally(() => un && un());
+    if (!res.ok) throw new Error(res.log.join(' | '));
+    if (!shown) throw new Error('提醒窗口没弹出来（窗口里：' + res.log.join(' | ') + '）');
+    const all = await items('all');
+    const get = (x) => all.find((i) => i.id === x.id);
+    const tm = ymd(new Date(Date.now() + 86400e3));
+    if (!get(a) || !get(a).due_at.startsWith(tm)) throw new Error('「明天」没改到明天：' + (get(a) && get(a).due_at));
+    if (!get(c) || !get(c).due_at.startsWith(w.week_date)) throw new Error(`「${w.week_label}」没改过去：` + (get(c) && get(c).due_at));
+    if (get(b)) throw new Error('「不做了」没删掉');
+    if (await invoke('wrapup_alert')) throw new Error('收起以后还在');
+    for (const x of [a, c]) await invoke('delete_item', { id: x.id });
+    return res.log.join(' · ');
+  });
   await step('list rendered', async () => {
     const n = document.querySelectorAll('#list .item').length;
     if (!n) throw new Error('列表没显示');

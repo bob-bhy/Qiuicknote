@@ -87,17 +87,97 @@ function briefCard(b) {
   </div>`;
 }
 
+// ---------- 下班收尾 ----------
+// 点了「不做了」的：先划掉，4 秒内能撤销，过了才真的删
+const dropping = new Map();
+let wrapDoneTimer = null;
+
+function wrapupCard(w) {
+  const rows = w.items.map((it) => {
+    const od = isOverdue(it);
+    if (dropping.has(it.id)) {
+      return `<div class="wu-row dropped" data-id="${it.id}"><span class="wu-t"><s>${esc(it.title)}</s></span><span class="wu-st">不做了</span><button class="mini" data-wu="undrop">撤销</button></div>`;
+    }
+    return `<div class="wu-row" data-id="${it.id}">
+      <button class="check" data-wu="done" title="其实做完了">${icon('check')}</button>
+      <div class="wu-body"><div class="wu-t">${esc(it.title)}</div><div class="wu-w ${od ? 'od' : ''}">${od ? overdueText(it) : esc(fmtWhen(it))}</div></div>
+      <div class="wu-acts"><button class="mini" data-wu="tomorrow" title="改到明天，时间不变">明天</button><button class="mini" data-wu="week" title="改到${esc(w.week_label)}，时间不变">${esc(w.week_label)}</button><button class="mini ghost" data-wu="drop" title="删掉这一条">不做了</button></div>
+    </div>`;
+  }).join('');
+  if (!w.items.length) {
+    return `<div class="rem plan wu wu-all" data-wrap="1">
+      <div class="t">${icon('award')}收尾完成</div>
+      <div class="bt">${w.done_today ? `今天做完了 ${w.done_today} 件，` : ''}剩下的都安排好了。下班吧，明天见。</div>
+      <div class="b"><button class="btn sm primary" data-wu="close">下班</button></div>
+    </div>`;
+  }
+  return `<div class="rem plan wu" data-wrap="1">
+    <div class="t">${icon('moon')}下班前收个尾</div>
+    <div class="w">${w.done_today ? `今天做完了 ${w.done_today} 件，` : ''}还有 ${w.items.length} 件没做完，一条条安排一下</div>
+    <div class="wu-list">${rows}</div>
+    <div class="b"><button class="btn sm primary" data-wu="all-tomorrow">剩下的都推到明天</button><button class="btn sm" data-wu="close">先这样</button></div>
+  </div>`;
+}
+
+function wrapupHeight(w) {
+  if (!w.items.length) return 120;
+  return 128 + w.items.reduce((sum, it) => sum + (it.title.length > 14 ? 66 : 50), 0);
+}
+
+// 把还没删的「不做了」都删掉
+async function flushDrops() {
+  const ids = [...dropping.keys()];
+  for (const id of ids) {
+    clearTimeout(dropping.get(id));
+    dropping.delete(id);
+    await invoke('delete_item', { id }).catch(() => {});
+  }
+}
+
+async function wrapAction(act, btn) {
+  const row = btn.closest('.wu-row');
+  const id = row ? Number(row.dataset.id) : null;
+  if (act === 'done') {
+    row.classList.add('rem-done');
+    await sleep(240);
+    await invoke('complete_item', { id });
+  } else if (act === 'tomorrow' || act === 'week') {
+    row.classList.add('wu-away');
+    await sleep(220);
+    const to = act === 'tomorrow' ? 'tomorrow' : 'date:' + lastWrap.week_date;
+    await invoke('move_item', { id, to });
+  } else if (act === 'drop') {
+    dropping.set(id, setTimeout(async () => {
+      dropping.delete(id);
+      await invoke('delete_item', { id }).catch(() => {});
+    }, 4000));
+    refresh();
+  } else if (act === 'undrop') {
+    clearTimeout(dropping.get(id));
+    dropping.delete(id);
+    refresh();
+  } else if (act === 'all-tomorrow' || act === 'close') {
+    await flushDrops();
+    await invoke('wrapup_act', { act: act === 'all-tomorrow' ? 'tomorrow' : 'close' });
+  }
+}
+let lastWrap = null;
+
 async function refresh() {
-  const [items, prompts, brief, hint] = await Promise.all([invoke('alerting_items'), invoke('plan_prompts'), invoke('brief_alert'), invoke('tray_hint')]);
-  if (!items.length && !prompts.length && !brief && !hint) {
+  const [items, prompts, brief, hint, wrap] = await Promise.all([invoke('alerting_items'), invoke('plan_prompts'), invoke('brief_alert'), invoke('tray_hint'), invoke('wrapup_alert')]);
+  lastWrap = wrap;
+  // 全部安排好了：「收尾完成」停几秒自己收起
+  clearTimeout(wrapDoneTimer);
+  if (wrap && !wrap.items.length) wrapDoneTimer = setTimeout(() => invoke('wrapup_act', { act: 'close' }), 6000);
+  if (!items.length && !prompts.length && !brief && !hint && !wrap) {
     collapsed = false;
     await invoke('hide_window', { label: 'reminder' });
     return;
   }
   if (collapsed) return;
-  document.getElementById('count').textContent = items.length ? `${items.length} 件事到时间了` : brief ? greet() : prompts.length ? '周计划' : '随手记';
+  document.getElementById('count').textContent = items.length ? `${items.length} 件事到时间了` : wrap ? '下班收尾' : brief ? greet() : prompts.length ? '周计划' : '随手记';
   for (const id of [...moreOpen]) if (!items.some((it) => it.id === id)) moreOpen.delete(id);
-  list.innerHTML = (hint ? hintCard() : '') + (brief ? briefCard(brief) : '') + prompts.map(promptCard).join('') + items.map((it) => {
+  list.innerHTML = (hint ? hintCard() : '') + (wrap ? wrapupCard(wrap) : '') + (brief ? briefCard(brief) : '') + prompts.map(promptCard).join('') + items.map((it) => {
     const od = isOverdue(it);
     return `<div class="rem" data-id="${it.id}">
       <div class="t">${esc(it.title)}</div>
@@ -112,12 +192,14 @@ async function refresh() {
     </div>`;
   }).join('');
   // 隐藏的窗口里量不准高度，按条数估算（标题超过一行的多留一行）
-  const h = 52 + (hint ? 150 : 0) + (brief ? 96 + Math.ceil(brief.text.length / 22) * 20 : 0) + prompts.length * 100 +
+  const h = 52 + (hint ? 150 : 0) + (wrap ? wrapupHeight(wrap) : 0) + (brief ? 96 + Math.ceil(brief.text.length / 22) * 20 : 0) + prompts.length * 100 +
     items.reduce((sum, it) => sum + (it.title.length > 18 ? 122 : 100) + (moreOpen.has(it.id) ? 132 : 0), 0);
   invoke('fit_reminder', { height: h });
 }
 
 list.addEventListener('click', async (e) => {
+  const wb = e.target.closest('[data-wu]');
+  if (wb) return wrapAction(wb.dataset.wu, wb);
   const bb = e.target.closest('button[data-bact]');
   if (bb) {
     await invoke('brief_act', { act: bb.dataset.bact });
@@ -186,6 +268,7 @@ function awayToTray(card) {
 }
 
 document.getElementById('collapse').addEventListener('click', () => {
+  flushDrops();
   collapsed = true;
   invoke('hide_window', { label: 'reminder' });
 });
@@ -201,3 +284,34 @@ listen('reminder-open', () => { collapsed = false; beep(); refresh().then(slideI
 listen('items-changed', refresh);
 setInterval(refresh, 60000);
 refresh();
+
+// 自检：主窗口发来要做的动作，在这个窗口里真的点收尾卡片上的按钮，再把结果发回去
+listen('reminder-selftest', async (e) => {
+  const { emit } = window.__TAURI__.event;
+  const out = { ok: true, log: [] };
+  const rowOf = (txt) => [...list.querySelectorAll('.wu-row')].find((r) => r.textContent.includes(txt));
+  try {
+    collapsed = false;
+    await refresh();
+    for (const [txt, act] of e.payload.steps) {
+      let row = null;
+      for (let i = 0; i < 15 && !(row = rowOf(txt)); i++) await sleep(200);
+      if (!row) throw new Error('收尾卡片里没有「' + txt + '」：' + list.textContent.slice(0, 80));
+      row.querySelector(`[data-wu="${act}"]`).click();
+      await sleep(700);
+      out.log.push(txt + '→' + act);
+    }
+    if (e.payload.close) {
+      const b = list.querySelector('[data-wu="close"]');
+      if (!b) throw new Error('没有收起的按钮');
+      out.log.push('卡片：' + list.querySelector('.wu .t').textContent);
+      b.click();
+      await sleep(600);
+    }
+    if (window.__qnErrors.length) throw new Error('提醒窗口出错：' + window.__qnErrors.join(' | '));
+  } catch (err) {
+    out.ok = false;
+    out.log.push(String(err));
+  }
+  emit('reminder-selftest-result', out);
+});

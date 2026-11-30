@@ -952,6 +952,11 @@ function renderSettings() {
       <h3>${icon('sparkle')}AI 助手</h3>
       <p class="desc">每天早上的简报、拖延提醒、起草周计划、语音记一条。设置了 AI 由 AI 来写；没设置也会按本地规则提醒你。</p>
       <div class="row"><label>今日简报</label><label class="switch-row"><input id="s-brief" type="checkbox" ${draft.brief_on ? 'checked' : ''} />每天 9:00 弹出今日简报：今天要做的、过期的、该跟进的客户</label></div>
+      <div class="row top"><label>下班收尾</label><div class="checks">
+        <label class="switch-row"><input id="s-wrap" type="checkbox" ${draft.wrapup_on ? 'checked' : ''} />每天 <input id="s-wrap-time" class="time" type="time" value="${esc(draft.wrapup_time)}" /> 把今天没做完的列出来，一条条选「明天」「本周」「不做了」</label>
+        <label class="switch-row"><input id="s-wrap-wk" type="checkbox" ${draft.wrapup_weekend ? 'checked' : ''} />周末也提醒</label>
+        <div class="help" style="margin:0">随时想收尾，也可以在${IS_MAC ? '菜单栏' : '托盘'}图标的菜单里点「下班收尾」。</div>
+      </div></div>
       <div class="row"><label>拖延提醒</label><div class="inline stale">客户超过 <input id="s-stale" class="num" type="number" min="1" max="90" value="${draft.stale_days}" /> 天没动静，就在简报里提醒我跟进</div></div>
       <p class="help" style="margin:-4px 0 0 106px">待办往后推了 3 次、过期 3 天以上的，也会在简报里提醒。</p>
       <div class="row top"><label>语音记一条</label><div class="voice-note">${voiceNote(draft)}</div></div>
@@ -1126,6 +1131,9 @@ function readDraft() {
   draft.plan_monday = $('s-plan-mon').checked;
   draft.plan_friday = $('s-plan-fri').checked;
   draft.brief_on = $('s-brief').checked;
+  draft.wrapup_on = $('s-wrap').checked;
+  draft.wrapup_time = $('s-wrap-time').value || '18:00';
+  draft.wrapup_weekend = $('s-wrap-wk').checked;
   const sd = parseInt($('s-stale').value, 10);
   draft.stale_days = sd >= 1 && sd <= 90 ? sd : 7;
 }
