@@ -191,7 +191,8 @@
     await sleep(500);
     const inp2 = sec0().querySelector('.plan-input[data-id]');
     inp2.value = 'JO-PINE 跟进报价（周三前）';
-    inp2.blur();
+    // 「点别处」：CI 上过了 9 点会弹出今日简报、周一定计划的提醒窗口抢走焦点，blur() 就不会触发，直接发 focusout
+    inp2.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
     await sleep(900);
     const w = await wk();
     if (w.lines[0].text !== 'JO-PINE 跟进报价（周三前）') throw new Error('没改成：' + w.lines[0].text);
