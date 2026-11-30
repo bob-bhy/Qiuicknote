@@ -898,3 +898,45 @@ body.drag-item #side .nav[data-view="done"], body.drag-item #side .nav.cat { box
 @media (prefers-reduced-motion: reduce) {
   .item.flip-in, .count.bump, .cap-box.pop, .chip-btn.ring-flash { animation: none; }
 }
+
+/* ---------- 桌面小窗 ---------- */
+body.widget { background: var(--panel); overflow: hidden; font-size: 13px; }
+body.widget #wg { height: 100vh; display: flex; flex-direction: column; border: 1px solid var(--line-2); border-top: 3px solid var(--accent); }
+.wg-head { display: flex; align-items: center; gap: 2px; padding: 8px 8px 6px 12px; cursor: default; user-select: none; -webkit-user-select: none; }
+.wg-title { display: flex; align-items: baseline; gap: 7px; white-space: nowrap; overflow: hidden; }
+.wg-title b { font-size: 14px; }
+.wg-title .muted { font-size: 12px; }
+.wg-head .sp { flex: 1; align-self: stretch; }
+.wg-head .icon-btn { opacity: .65; }
+.wg-head .icon-btn:hover, .wg-head .icon-btn.on { opacity: 1; }
+.wg-add { padding: 0 10px 6px; }
+.wg-add input { width: 100%; height: 32px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; outline: none; }
+.wg-add input:focus { border-color: var(--accent); box-shadow: var(--ring); background: var(--panel); }
+.wg-pv { min-height: 0; font-size: 11.5px; color: var(--muted); display: flex; align-items: center; gap: 4px; padding: 0 2px; }
+.wg-pv:not(:empty) { margin-top: 5px; }
+.wg-pv .ic { width: 12px; height: 12px; }
+.wg-pv.ok { color: var(--ok); }
+.wg-pv.err { color: var(--danger); }
+.wg-list { flex: 1; overflow-y: auto; padding: 2px 4px 4px; border-top: 1px solid var(--line); }
+.wg-it { display: flex; align-items: flex-start; gap: 8px; padding: 7px 6px; border-radius: 7px; }
+.wg-it:hover { background: var(--hover); }
+.wg-it + .wg-it { border-top: 1px solid var(--line); }
+.wg-it .check { width: 17px; height: 17px; margin-top: 1px; }
+.wg-it .check .ic { width: 10px; height: 10px; }
+.wg-it.overdue .check { border-color: var(--danger); }
+.wg-t { flex: 1; min-width: 0; line-height: 19px; word-break: break-word; cursor: pointer; }
+.wg-w { font-size: 11.5px; color: var(--muted); white-space: nowrap; line-height: 19px; }
+.wg-w.od { color: var(--danger); }
+.wg-it.completing .check { background: var(--ok); border-color: var(--ok); color: #fff; animation: pop .34s ease-out; }
+.wg-it.completing .wg-t { color: var(--muted); text-decoration: line-through; }
+.wg-it.completing { animation: doneAway .3s .2s ease-in forwards; pointer-events: none; }
+.wg-it.flip-in { animation: flipIn .55s cubic-bezier(.2,.8,.25,1.15) both; transform-origin: 50% 0; }
+.wg-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 28px 10px; color: var(--muted); font-size: 12.5px; }
+.wg-empty .ic { width: 26px; height: 26px; color: var(--ok); opacity: .8; }
+.wg-foot { display: flex; align-items: center; gap: 6px; padding: 6px 12px 8px; font-size: 11.5px; color: var(--muted); border-top: 1px solid var(--line); min-height: 30px; }
+.wg-foot:empty { display: none; }
+.wg-foot a { color: var(--accent-text); cursor: pointer; }
+.wg-foot .dot-sep { opacity: .6; }
+@media (prefers-reduced-motion: reduce) {
+  .wg-it.flip-in, .wg-it.completing { animation: none; }
+}

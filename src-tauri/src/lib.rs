@@ -42,6 +42,9 @@ pub struct AppState {
     /// 托盘菜单里的状态行、开机启动勾选项
     tray_status: Mutex<Option<MenuItem<tauri::Wry>>>,
     tray_auto: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    tray_widget: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    /// 桌面小窗挪过位置、改过大小，还没存进设置文件
+    widget_dirty: Mutex<bool>,
     /// 第一次关掉主窗口：在右下角提示一下「还在后台运行」
     tray_hint: Mutex<bool>,
     /// 上次自动备份失败的原因（设置里显示）
@@ -167,7 +170,95 @@ fn create_windows(app: &AppHandle) -> tauri::Result<()> {
         .visible(false)
         .focused(false)
         .build()?;
+    let (top, rect) = {
+        let st = app.state::<AppState>();
+        let s = st.settings.lock().unwrap();
+        (s.widget_top, s.widget_rect.clone())
+    };
+    let w = WebviewWindowBuilder::new(app, "widget", WebviewUrl::App("widget.html".into()))
+        .title("随手记 · 今天")
+        .inner_size(300.0, 420.0)
+        .min_inner_size(240.0, 180.0)
+        .decorations(false)
+        .skip_taskbar(true)
+        .always_on_top(top)
+        .visible(false)
+        .focused(false)
+        .build()?;
+    place_widget(&w, &rect);
     Ok(())
+}
+
+/// 桌面小窗放回上次的位置；第一次用（或者那块屏幕已经拔掉了）放在主屏幕右上角
+fn place_widget(w: &tauri::WebviewWindow, rect: &[i32]) {
+    if let [x, y, width, height] = *rect {
+        let on_screen = w.available_monitors().unwrap_or_default().iter().any(|m| {
+            let (p, sz) = (m.position(), m.size());
+            x + 40 >= p.x && x + 40 < p.x + sz.width as i32 && y + 10 >= p.y && y + 10 < p.y + sz.height as i32
+        });
+        if on_screen && width >= 160 && height >= 120 {
+            let _ = w.set_size(tauri::PhysicalSize::new(width as u32, height as u32));
+            let _ = w.set_position(PhysicalPosition::new(x, y));
+            return;
+        }
+    }
+    if let Ok(Some(m)) = w.primary_monitor() {
+        let sf = m.scale_factor();
+        let (ms, mp) = (m.size(), m.position());
+        let x = mp.x + ms.width as i32 - (300.0 * sf) as i32 - (24.0 * sf) as i32;
+        let y = mp.y + (80.0 * sf) as i32;
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+/// 打开、收起桌面小窗，或者改「钉在最前面」：设置、窗口、托盘菜单里的勾一起改
+fn set_widget(app: &AppHandle, on: Option<bool>, top: Option<bool>) -> R<()> {
+    let st = app.state::<AppState>();
+    let (on, top) = {
+        let mut s = st.settings.lock().unwrap();
+        if let Some(v) = on {
+            s.widget_on = v;
+        }
+        if let Some(v) = top {
+            s.widget_top = v;
+        }
+        settings::save(&st.settings_path, &s)?;
+        (s.widget_on, s.widget_top)
+    };
+    if let Some(w) = app.get_webview_window("widget") {
+        let _ = w.set_always_on_top(top);
+        if on {
+            let _ = w.show();
+        } else {
+            let _ = w.hide();
+        }
+    }
+    let item = st.tray_widget.lock().unwrap().clone();
+    if let Some(item) = item {
+        let _ = item.set_checked(on);
+    }
+    let _ = app.emit("settings-changed", ());
+    Ok(())
+}
+
+/// 小窗挪动、拉大小以后记下来（先记在内存里，定时存进设置文件）
+fn remember_widget_rect(w: &tauri::Window) {
+    if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let (Ok(p), Ok(sz)) = (w.outer_position(), w.inner_size()) else { return };
+    let st = w.app_handle().state::<AppState>();
+    st.settings.lock().unwrap().widget_rect = vec![p.x, p.y, sz.width as i32, sz.height as i32];
+    *st.widget_dirty.lock().unwrap() = true;
+}
+
+fn save_widget_rect(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let dirty = std::mem::replace(&mut *st.widget_dirty.lock().unwrap(), false);
+    if dirty {
+        let s = st.settings.lock().unwrap();
+        let _ = settings::save(&st.settings_path, &s);
+    }
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -176,14 +267,17 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开随手记", true, None::<&str>)?;
     let autostart = app.state::<AppState>().settings.lock().unwrap().autostart;
     let auto = CheckMenuItem::with_id(app, "autostart", "开机自动启动", true, autostart, None::<&str>)?;
+    let widget_on = app.state::<AppState>().settings.lock().unwrap().widget_on;
+    let widget = CheckMenuItem::with_id(app, "widget", "桌面小窗", true, widget_on, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出（退出后不再提醒）", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&status, &sep1, &capture, &open, &auto, &sep2, &quit])?;
+    let menu = Menu::with_items(app, &[&status, &sep1, &capture, &open, &widget, &auto, &sep2, &quit])?;
     {
         let st = app.state::<AppState>();
         *st.tray_status.lock().unwrap() = Some(status);
         *st.tray_auto.lock().unwrap() = Some(auto);
+        *st.tray_widget.lock().unwrap() = Some(widget);
     }
     let mut b = TrayIconBuilder::with_id("main")
         .tooltip("随手记")
@@ -192,6 +286,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, e| match e.id.as_ref() {
             "capture" => show_capture(app),
             "open" => show_main(app),
+            "widget" => {
+                let on = !app.state::<AppState>().settings.lock().unwrap().widget_on;
+                let _ = set_widget(app, Some(on), None);
+            }
             "autostart" => {
                 let on = !app.state::<AppState>().settings.lock().unwrap().autostart;
                 let _ = set_autostart(app, on);
@@ -320,6 +418,7 @@ fn tick(app: &AppHandle) {
         (s.plan_monday, s.plan_friday, s.brief_on)
     };
     run_daily_backup(app, t);
+    save_widget_rect(app);
     let (fired, retry) = {
         let db = st.db.lock().unwrap();
         let due = db::due_to_fire(&db, t).unwrap_or_default();
@@ -2077,6 +2176,25 @@ fn open_main(app: AppHandle) {
     show_main(&app);
 }
 
+/// 桌面小窗：on 打开/收起，top 钉在最前面
+#[tauri::command]
+fn widget_set(app: AppHandle, on: Option<bool>, top: Option<bool>) -> R<()> {
+    set_widget(&app, on, top)
+}
+
+/// 自检用：窗口现在是不是显示着
+#[tauri::command]
+fn window_visible(app: AppHandle, label: String) -> bool {
+    app.get_webview_window(&label).and_then(|w| w.is_visible().ok()).unwrap_or(false)
+}
+
+/// 在小窗里点了一条：打开主窗口，跳到这一条
+#[tauri::command]
+fn open_item(app: AppHandle, id: i64) {
+    show_main(&app);
+    let _ = app.emit_to("main", "reveal-item", id);
+}
+
 /// 提醒窗口按内容调整高度，放到主屏幕右下角并显示（不抢焦点）。
 #[tauri::command]
 fn fit_reminder(app: AppHandle, height: f64) -> R<()> {
@@ -2199,6 +2317,10 @@ fn save_settings(app: AppHandle, st: State<AppState>, mut s: settings::Settings)
     // 备份文件夹、开机启动、关窗提示也在别处单独改
     s.backup_dir = old.backup_dir.clone();
     s.close_hint_done = old.close_hint_done;
+    // 桌面小窗在小窗上、托盘里随时改，设置页里也是点了就生效
+    s.widget_on = old.widget_on;
+    s.widget_top = old.widget_top;
+    s.widget_rect = old.widget_rect.clone();
     let autostart_changed = s.autostart != old.autostart;
     if s.hotkey != old.hotkey {
         if let Err(e) = register_hotkey(&app, &s.hotkey) {
@@ -2335,6 +2457,8 @@ pub fn run() {
                 data_dir,
                 tray_status: Mutex::new(None),
                 tray_auto: Mutex::new(None),
+                tray_widget: Mutex::new(None),
+                widget_dirty: Mutex::new(false),
                 tray_hint: Mutex::new(false),
                 backup_error: Mutex::new(None),
             });
@@ -2371,6 +2495,12 @@ pub fn run() {
             if !std::env::args().any(|a| a == "--hidden") {
                 show_main(&handle);
             }
+            // 桌面小窗（自检时由自检自己打开）
+            if handle.state::<AppState>().settings.lock().unwrap().widget_on && selftest_path().is_none() {
+                if let Some(w) = handle.get_webview_window("widget") {
+                    let _ = w.show();
+                }
+            }
 
             // 每 20 秒检查一次到点的提醒；启动时立刻检查，补上关机期间错过的
             std::thread::spawn(move || loop {
@@ -2380,9 +2510,16 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|w, ev| {
+            if w.label() == "widget" && matches!(ev, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+                remember_widget_rect(w);
+            }
             // 关窗口只是隐藏，软件留在托盘里继续提醒
             if let WindowEvent::CloseRequested { api, .. } = ev {
                 api.prevent_close();
+                if w.label() == "widget" {
+                    let _ = set_widget(w.app_handle(), Some(false), None);
+                    return;
+                }
                 let _ = w.hide();
                 // 第一次关掉主窗口：右下角说一声还在后台运行，到点照样提醒
                 if w.label() == "main" {
@@ -2461,6 +2598,9 @@ pub fn run() {
             alerting_items,
             hide_window,
             open_main,
+            widget_set,
+            window_visible,
+            open_item,
             fit_reminder,
             capture_prefill,
             get_settings,

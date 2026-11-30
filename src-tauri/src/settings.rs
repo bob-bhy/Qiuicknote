@@ -41,6 +41,12 @@ pub struct Settings {
     pub backup_dir: String,
     /// 第一次关掉主窗口时提示过「还在后台运行」了
     pub close_hint_done: bool,
+    /// 桌面小窗：显示今天的待办，能直接记一条
+    pub widget_on: bool,
+    /// 桌面小窗钉在最前面
+    pub widget_top: bool,
+    /// 桌面小窗上次的位置和大小（屏幕像素 x, y, 宽, 高）；空的放在右上角
+    pub widget_rect: Vec<i32>,
 }
 
 /// 默认的周计划栏目，照 Excel「本周工作台」
@@ -85,6 +91,9 @@ impl Default for Settings {
             stale_days: 7,
             backup_dir: String::new(),
             close_hint_done: false,
+            widget_on: true,
+            widget_top: false,
+            widget_rect: Vec::new(),
         }
     }
 }
@@ -150,6 +159,8 @@ mod tests {
         assert_eq!(s.providers["gemini"].model, "gemini-4-hydrogen");
         // 老设置文件没有这一项：默认放进稍后处理
         assert!(!s.no_time_today);
+        // 老设置文件没有桌面小窗：升级后默认打开
+        assert!(s.widget_on && !s.widget_top && s.widget_rect.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
