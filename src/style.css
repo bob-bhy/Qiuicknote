@@ -33,8 +33,9 @@
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
 }
+/* 深色：跟随系统，或者设置里选了「深色」（选了「浅色」就不跟系统） */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #17181a; --side: #1d1e21; --panel: #222327; --hover: rgba(255, 255, 255, .05);
     --text: #ececed; --text-2: #c2c4c8; --muted: #8d9097; --faint: #5d6066;
     --line: #2d2f33; --line-2: #3a3c41;
@@ -46,12 +47,23 @@
     --flame: #fb8a3c;
   }
 }
+:root[data-theme="dark"] {
+    --bg: #17181a; --side: #1d1e21; --panel: #222327; --hover: rgba(255, 255, 255, .05);
+    --text: #ececed; --text-2: #c2c4c8; --muted: #8d9097; --faint: #5d6066;
+    --line: #2d2f33; --line-2: #3a3c41;
+    --accent: #6b93ff; --accent-2: #7d9fff; --accent-soft: #232d45; --accent-text: #93b0ff;
+    --danger: #ff6b6f; --danger-soft: #3b2224; --warn: #f0b44c; --warn-soft: #3a301c;
+    --ok: #4cc38a; --ok-soft: #1d3329;
+    --shadow-sm: none; --shadow: 0 6px 24px rgba(0, 0, 0, .35); --ring: 0 0 0 3px rgba(107, 147, 255, .22);
+    --h0: #2d2f34; --h1: #32519f; --h2: #3f68d2; --h3: #6089f2; --h4: #a3beff;
+    --flame: #fb8a3c;
+}
 
 * { box-sizing: border-box; }
 body { margin: 0; }
 .hidden { display: none !important; }
 .muted { color: var(--muted); }
-::selection { background: rgba(59, 108, 246, .2); }
+::selection { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 10px; border: 3px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-thumb:hover { background-color: var(--faint); }
@@ -119,6 +131,7 @@ body.main { height: 100vh; overflow: hidden; }
   width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; color: #fff;
   background: linear-gradient(135deg, #5b8cff, #3b6cf6 60%, #2f54d4); box-shadow: 0 2px 6px rgba(59, 108, 246, .35);
 }
+:root[data-accent]:not([data-accent="blue"]) .logo { background: linear-gradient(135deg, var(--accent), var(--accent-2)); box-shadow: none; }
 .logo .ic { width: 16px; height: 16px; stroke-width: 2.4; }
 .nav {
   display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 8px;
@@ -458,7 +471,8 @@ button.when:hover { background: var(--panel); color: var(--accent-text); box-sha
 .badge.ok .ic { color: var(--accent); }
 .badge.ok.streak { background: #fff1e6; color: #b4501a; }
 .badge.ok.streak .ic { color: var(--flame); }
-@media (prefers-color-scheme: dark) { .badge.ok.streak { background: #3a2718; color: #ffb37a; } }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .badge.ok.streak { background: #3a2718; color: #ffb37a; } }
+:root[data-theme="dark"] .badge.ok.streak { background: #3a2718; color: #ffb37a; }
 .foot-note { color: var(--muted); font-size: 12.5px; text-align: center; margin: 22px 0 0; }
 
 /* ---------- 周计划 ---------- */
@@ -851,7 +865,7 @@ mark { background: color-mix(in srgb, #facc15 45%, transparent); color: inherit;
 
 /* 记完飞进左边栏 */
 .fly { position: fixed; left: 0; top: 0; z-index: 90; pointer-events: none; max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  padding: 5px 12px; border-radius: 14px; background: var(--accent); color: #fff; font-size: 13px; box-shadow: 0 6px 18px rgba(59, 108, 246, .35); }
+  padding: 5px 12px; border-radius: 14px; background: var(--accent); color: #fff; font-size: 13px; box-shadow: 0 6px 18px rgba(0, 0, 0, .18); }
 .count.bump, .nav.bump { animation: bump .45s cubic-bezier(.3,1.6,.5,1); }
 @keyframes bump { 0% { transform: scale(1); } 40% { transform: scale(1.45); } 100% { transform: scale(1); } }
 
@@ -966,3 +980,14 @@ body.reminder .wu .t .ic { width: 16px; height: 16px; }
 body.reminder .wu-all .t { color: var(--ok); }
 
 .switch-row input.time { width: 92px; height: 26px; padding: 0 6px; margin: 0 2px; font: inherit; }
+
+/* ---------- 外观、快捷键设置 ---------- */
+.swatches { display: flex; flex-wrap: wrap; gap: 6px; }
+.sw { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 6px; border: 1px solid var(--line-2); border-radius: 14px; background: var(--panel); font-size: 12.5px; color: var(--text-2); }
+.sw i { width: 16px; height: 16px; border-radius: 50%; background: var(--c); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .08); }
+.sw:hover { border-color: var(--c); }
+.sw.on { border-color: var(--c); box-shadow: 0 0 0 1px var(--c); color: var(--text); font-weight: 600; }
+.sw.on i { box-shadow: inset 0 0 0 2px var(--panel), 0 0 0 0 transparent; }
+.settings .row input.hk { width: 220px; cursor: pointer; caret-color: transparent; font-weight: 600; letter-spacing: .02em; }
+.settings .row input.hk:focus { cursor: default; }
+.settings .row input.hk::placeholder { font-weight: 400; letter-spacing: 0; }

@@ -53,6 +53,26 @@ pub struct Settings {
     pub wrapup_time: String,
     /// 周末也弹
     pub wrapup_weekend: bool,
+    /// 打开主窗口的快捷键；空的是不用
+    pub hotkey_main: String,
+    /// 显示 / 收起桌面小窗的快捷键；空的是不用
+    pub hotkey_widget: String,
+    /// 外观：system 跟随系统 / light 浅色 / dark 深色
+    pub theme: String,
+    /// 主题色：blue / green / purple / orange / pink / graphite
+    pub accent: String,
+    /// 字号：s 小 / m 标准 / l 大 / xl 特大
+    pub font_size: String,
+}
+
+/// 字号对应的缩放
+pub fn zoom_of(size: &str) -> f64 {
+    match size {
+        "s" => 0.9,
+        "l" => 1.12,
+        "xl" => 1.25,
+        _ => 1.0,
+    }
 }
 
 /// 默认的周计划栏目，照 Excel「本周工作台」
@@ -103,6 +123,11 @@ impl Default for Settings {
             wrapup_on: true,
             wrapup_time: "18:00".into(),
             wrapup_weekend: false,
+            hotkey_main: String::new(),
+            hotkey_widget: String::new(),
+            theme: "system".into(),
+            accent: "blue".into(),
+            font_size: "m".into(),
         }
     }
 }
@@ -132,6 +157,15 @@ pub fn load(path: &Path) -> Settings {
         s.hotkey = Settings::default().hotkey;
     }
     s.wrapup_time = crate::wrapup::parse_time(&s.wrapup_time).format("%H:%M").to_string();
+    if !["system", "light", "dark"].contains(&s.theme.as_str()) {
+        s.theme = "system".into();
+    }
+    if !["blue", "green", "purple", "orange", "pink", "graphite"].contains(&s.accent.as_str()) {
+        s.accent = "blue".into();
+    }
+    if !["s", "m", "l", "xl"].contains(&s.font_size.as_str()) {
+        s.font_size = "m".into();
+    }
     if !(1..=90).contains(&s.stale_days) {
         s.stale_days = 7;
     }
@@ -172,6 +206,8 @@ mod tests {
         // 老设置文件没有桌面小窗：升级后默认打开
         assert!(s.widget_on && !s.widget_top && s.widget_rect.is_empty());
         assert!(s.wrapup_on && s.wrapup_time == "18:00" && !s.wrapup_weekend);
+        assert_eq!((s.theme.as_str(), s.accent.as_str(), s.font_size.as_str()), ("system", "blue", "m"));
+        assert!(s.hotkey_main.is_empty() && s.hotkey_widget.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

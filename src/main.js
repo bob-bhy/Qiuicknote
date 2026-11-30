@@ -978,9 +978,19 @@ function renderSettings() {
       </div></div>
     </section>
     <section>
+      <h3>${icon('sun')}外观</h3>
+      <p class="desc">点一下就生效，主窗口、桌面小窗、提醒和记一条的输入框一起变。</p>
+      <div class="row"><label>颜色</label><div class="seg look-seg">${[['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([k, l]) => `<button class="${state.settings.theme === k ? 'on' : ''}" data-look="theme" data-v="${k}">${l}</button>`).join('')}</div></div>
+      <div class="row"><label>主题色</label><div class="swatches">${ACCENT_NAMES.map(([k, l]) => `<button class="sw ${state.settings.accent === k ? 'on' : ''}" data-look="accent" data-v="${k}" title="${l}" style="--c:${k === 'blue' ? '#3b6cf6' : ACCENTS[k][0][0]}"><i></i><span>${l}</span></button>`).join('')}</div></div>
+      <div class="row"><label>字号</label><div class="seg look-seg">${[['s', '小'], ['m', '标准'], ['l', '大'], ['xl', '特大']].map(([k, l]) => `<button class="${state.settings.font_size === k ? 'on' : ''}" data-look="font_size" data-v="${k}">${l}</button>`).join('')}</div></div>
+    </section>
+    <section>
       <h3>${icon('settings')}快捷键与启动</h3>
-      <div class="row"><label>记录快捷键</label><input id="s-hotkey" value="${esc(draft.hotkey)}" /></div>
-      <p class="help" style="margin:-4px 0 10px 106px">例如 CommandOrControl+Shift+Space、Alt+Space。CommandOrControl 在 Mac 上是 ⌘，在 Windows 上是 Ctrl。</p>
+      <p class="desc">在任何软件里都能按的快捷键。点一下框，再按下想用的组合键；${IS_MAC ? '⌘、⌥、⌃' : 'Ctrl、Alt'} 至少按一个。改完点最下面的「保存设置」。</p>
+      ${[['s-hotkey', '记一条', draft.hotkey, false], ['s-hotkey-main', '打开主窗口', draft.hotkey_main, true], ['s-hotkey-widget', '桌面小窗', draft.hotkey_widget, true]].map(([id, l, v, opt]) => `<div class="row"><label>${l}</label><div class="inline">
+        <input id="${id}" class="hk" readonly data-raw="${esc(v)}" value="${esc(hotkeyLabel(v))}" placeholder="${opt ? '不用（点这里设置）' : '点这里设置'}" />
+        ${opt ? `<button class="btn sm ghost" data-hk-clear="${id}" ${v ? '' : 'disabled'}>不用</button>` : ''}</div></div>`).join('')}
+      <div id="s-hk-msg" class="msg" style="margin:-4px 0 8px 106px"></div>
       <div class="row"><label>主窗口里</label><div class="keys"><span><span class="kbd">/</span> 或 <span class="kbd">${IS_MAC ? '⌘' : 'Ctrl'} N</span> 记一条</span><span><span class="kbd">${IS_MAC ? '⌘' : 'Ctrl'} F</span> 搜索</span><span><span class="kbd">Esc</span> 取消</span></div></div>
       <div class="row"><label>列表里</label><div class="keys"><span><span class="kbd">↑</span> <span class="kbd">↓</span> 选一条</span><span><span class="kbd">空格</span> 完成</span><span><span class="kbd">T</span> 推到明天</span><span><span class="kbd">E</span> 改时间</span><span><span class="kbd">D</span> 详情</span><span><span class="kbd">P</span> 置顶</span></div></div>
       <div class="row"><label>拖一拖</label><div class="keys"><span>把待办拖到左边的「今天」「接下来」「稍后处理」、某个分类或日历上的一天，就改到那里</span><span>周计划的一行可以上下拖着排顺序</span></div></div>
@@ -1125,7 +1135,9 @@ function readDraft() {
   p.base_url = $('s-url').value.trim();
   draft.provider = $('s-provider').value;
   draft.fallback = $('s-fallback').value;
-  draft.hotkey = $('s-hotkey').value.trim();
+  draft.hotkey = $('s-hotkey').dataset.raw;
+  draft.hotkey_main = $('s-hotkey-main').dataset.raw;
+  draft.hotkey_widget = $('s-hotkey-widget').dataset.raw;
   draft.autostart = $('s-auto').checked;
   draft.no_time_today = listEl.querySelector('[name=s-notime]:checked').value === 'today';
   draft.plan_monday = $('s-plan-mon').checked;
@@ -1172,6 +1184,15 @@ listEl.addEventListener('click', async (e) => {
     return;
   }
   const t = e.target.closest('button, [data-p]') || e.target;
+  if (t.dataset.look) {
+    // 外观点了就生效：按钮先变，再让所有窗口跟着变
+    t.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === t));
+    state.settings[t.dataset.look] = t.dataset.v;
+    applyLook(state.settings);
+    await invoke('set_look', { [t.dataset.look === 'font_size' ? 'fontSize' : t.dataset.look]: t.dataset.v });
+    return;
+  }
+  if (t.dataset.hkClear) { setHotkeyInput($(t.dataset.hkClear), ''); setMsg('s-hk-msg', '点「保存设置」后生效', 'ok'); return; }
   if (t.dataset.p) { readDraft(); draftProvider = t.dataset.p; return renderSettings(); }
   if (t.dataset.model) { readDraft(); draft.providers[draftProvider].model = t.dataset.model; return renderSettings(); }
   const catRow = t.closest('.cat-row[data-cat]');
@@ -1243,6 +1264,41 @@ listEl.addEventListener('click', async (e) => {
     } catch (err) { setMsg('s-save-msg', String(err), 'err'); }
   }
 });
+
+// 快捷键录入：框里按下组合键就记下来
+listEl.addEventListener('keydown', (e) => {
+  const t = e.target;
+  if (state.view !== 'settings' || !t.classList || !t.classList.contains('hk')) return;
+  if (e.key === 'Tab') return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.key === 'Escape') { t.blur(); return; }
+  if ((e.key === 'Backspace' || e.key === 'Delete') && t.id !== 's-hotkey') { setHotkeyInput(t, ''); return; }
+  if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) { t.value = '…' + hotkeyLabel([e.metaKey && (IS_MAC ? 'Command' : 'Super'), e.ctrlKey && 'Control', e.altKey && 'Alt', e.shiftKey && 'Shift'].filter(Boolean).join('+')); return; }
+  const raw = hotkeyFromEvent(e);
+  if (raw === null) { setMsg('s-hk-msg', '这个键不能用，换一个试试', 'err'); return; }
+  if (raw === '') { setMsg('s-hk-msg', `要和 ${IS_MAC ? '⌘、⌥ 或 ⌃' : 'Ctrl 或 Alt'} 一起按，免得打字时误触`, 'err'); return; }
+  setHotkeyInput(t, raw);
+  setMsg('s-hk-msg', '记下了，点「保存设置」后生效', 'ok');
+  t.blur();
+}, true);
+listEl.addEventListener('focusin', (e) => {
+  const t = e.target;
+  if (t.classList && t.classList.contains('hk')) { t.dataset.prev = t.value; t.value = ''; t.placeholder = '按下新的组合键…'; }
+});
+listEl.addEventListener('focusout', (e) => {
+  const t = e.target;
+  if (t.classList && t.classList.contains('hk')) {
+    t.value = hotkeyLabel(t.dataset.raw);
+    t.placeholder = t.id === 's-hotkey' ? '点这里设置' : '不用（点这里设置）';
+  }
+});
+function setHotkeyInput(t, raw) {
+  t.dataset.raw = raw;
+  t.value = hotkeyLabel(raw);
+  const clear = listEl.querySelector(`[data-hk-clear="${t.id}"]`);
+  if (clear) clear.disabled = !raw;
+}
 
 listEl.addEventListener('change', (e) => {
   if (state.view !== 'settings') return;
