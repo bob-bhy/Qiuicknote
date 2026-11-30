@@ -914,18 +914,33 @@ body.drag-item #side .nav[data-view="done"], body.drag-item #side .nav.cat { box
 }
 
 /* ---------- 桌面小窗 ---------- */
-body.widget { background: var(--panel); overflow: hidden; font-size: 13px; }
-body.widget #wg { height: 100vh; display: flex; flex-direction: column; border: 1px solid var(--line-2); border-top: 3px solid var(--accent); }
-.wg-head { display: flex; align-items: center; gap: 2px; padding: 8px 8px 6px 12px; cursor: default; user-select: none; -webkit-user-select: none; }
+/* 窗口本身是透明的：底色画在 #wg 上，--wg-rgb 是底色，--wg-a 是不透明度（字不跟着变淡） */
+html.wg-root, html.wg-root body.widget { background: transparent; }
+body.widget { overflow: hidden; font-size: 13px; --wg-rgb: 255 255 255; --wg-a: 1; --wg-input: rgba(15, 23, 42, .04); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) body.widget { --wg-rgb: 34 35 39; --wg-input: rgba(255, 255, 255, .06); }
+}
+:root[data-theme="dark"] body.widget { --wg-rgb: 34 35 39; --wg-input: rgba(255, 255, 255, .06); }
+/* 换了底色：字、线的颜色跟着底色配，不管主窗口是浅色还是深色 */
+:root body.widget.widget[data-wgc] { --hover: rgba(40, 30, 0, .06); --line: rgba(40, 30, 0, .09); --line-2: rgba(40, 30, 0, .16); --wg-input: rgba(255, 255, 255, .55); --faint: rgba(40, 30, 0, .32); --danger: #d23c41; --ok: #23875a; }
+:root body.widget.widget[data-wgc="yellow"] { --wg-rgb: 255 244 168; --text: #3a3110; --text-2: #5a4c1a; --muted: #85773c; }
+:root body.widget.widget[data-wgc="green"] { --wg-rgb: 214 245 226; --text: #12381f; --text-2: #2c5a3d; --muted: #4f7d61; }
+:root body.widget.widget[data-wgc="blue"] { --wg-rgb: 219 234 254; --text: #10264a; --text-2: #2c4776; --muted: #52698f; }
+:root body.widget.widget[data-wgc="pink"] { --wg-rgb: 253 226 236; --text: #4a1426; --text-2: #6e2c44; --muted: #925a6e; }
+:root body.widget.widget[data-wgc="purple"] { --wg-rgb: 233 225 255; --text: #2a1b56; --text-2: #46367a; --muted: #6d5e9b; }
+:root body.widget.widget[data-wgc="dark"] { --wg-rgb: 28 29 33; --text: #ececed; --text-2: #c2c4c8; --muted: #9a9da4; --hover: rgba(255, 255, 255, .06); --line: rgba(255, 255, 255, .08); --line-2: rgba(255, 255, 255, .14); --wg-input: rgba(255, 255, 255, .07); --faint: rgba(255, 255, 255, .3); --danger: #ff6b6f; --ok: #4cc38a; }
+body.widget #wg { height: 100vh; display: flex; flex-direction: column; color: var(--text); background: rgb(var(--wg-rgb) / var(--wg-a)); border: 1px solid var(--line-2); border-top: 3px solid var(--accent); border-radius: 10px; overflow: hidden; position: relative; }
+.wg-head { display: flex; align-items: center; gap: 1px; padding: 8px 6px 6px 12px; cursor: default; user-select: none; -webkit-user-select: none; }
 .wg-title { display: flex; align-items: baseline; gap: 7px; white-space: nowrap; overflow: hidden; }
 .wg-title b { font-size: 14px; }
-.wg-title .muted { font-size: 12px; }
+.wg-title .muted { font-size: 12px; color: var(--muted); }
 .wg-head .sp { flex: 1; align-self: stretch; }
-.wg-head .icon-btn { opacity: .65; }
+.wg-head .icon-btn { opacity: .6; color: var(--text); }
 .wg-head .icon-btn:hover, .wg-head .icon-btn.on { opacity: 1; }
 .wg-add { padding: 0 10px 6px; }
-.wg-add input { width: 100%; height: 32px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; outline: none; }
-.wg-add input:focus { border-color: var(--accent); box-shadow: var(--ring); background: var(--panel); }
+.wg-add input { width: 100%; height: 32px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--wg-input); color: var(--text); font: inherit; outline: none; }
+.wg-add input::placeholder { color: var(--muted); }
+.wg-add input:focus { border-color: var(--accent); box-shadow: var(--ring); }
 .wg-pv { min-height: 0; font-size: 11.5px; color: var(--muted); display: flex; align-items: center; gap: 4px; padding: 0 2px; }
 .wg-pv:not(:empty) { margin-top: 5px; }
 .wg-pv .ic { width: 12px; height: 12px; }
@@ -935,22 +950,47 @@ body.widget #wg { height: 100vh; display: flex; flex-direction: column; border: 
 .wg-it { display: flex; align-items: flex-start; gap: 8px; padding: 7px 6px; border-radius: 7px; }
 .wg-it:hover { background: var(--hover); }
 .wg-it + .wg-it { border-top: 1px solid var(--line); }
-.wg-it .check { width: 17px; height: 17px; margin-top: 1px; }
+.wg-it .check { width: 17px; height: 17px; margin-top: 1px; background: transparent; }
 .wg-it .check .ic { width: 10px; height: 10px; }
 .wg-it.overdue .check { border-color: var(--danger); }
 .wg-t { flex: 1; min-width: 0; line-height: 19px; word-break: break-word; cursor: pointer; }
 .wg-w { font-size: 11.5px; color: var(--muted); white-space: nowrap; line-height: 19px; }
 .wg-w.od { color: var(--danger); }
+.wg-w.nt { opacity: .8; }
+.wg-it.done .check { background: var(--ok); border-color: var(--ok); color: #fff; }
+.wg-it.done .check:hover { background: transparent; color: var(--ok); }
+.wg-it.done .wg-t { color: var(--muted); text-decoration: line-through; }
 .wg-it.completing .check { background: var(--ok); border-color: var(--ok); color: #fff; animation: pop .34s ease-out; }
 .wg-it.completing .wg-t { color: var(--muted); text-decoration: line-through; }
-.wg-it.completing { animation: doneAway .3s .2s ease-in forwards; pointer-events: none; }
+.wg-it.completing { pointer-events: none; }
+.wg-it.reopening { opacity: .5; pointer-events: none; transition: opacity .2s; }
 .wg-it.flip-in { animation: flipIn .55s cubic-bezier(.2,.8,.25,1.15) both; transform-origin: 50% 0; }
-.wg-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 28px 10px; color: var(--muted); font-size: 12.5px; }
+.wg-sec { font-size: 11.5px; color: var(--muted); padding: 10px 6px 3px; display: flex; gap: 5px; }
+.wg-sec .muted { opacity: .75; color: var(--muted); }
+.wg-sec + .wg-it { border-top: 0; }
+.wg-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 22px 10px; color: var(--muted); font-size: 12.5px; }
 .wg-empty .ic { width: 26px; height: 26px; color: var(--ok); opacity: .8; }
 .wg-foot { display: flex; align-items: center; gap: 6px; padding: 6px 12px 8px; font-size: 11.5px; color: var(--muted); border-top: 1px solid var(--line); min-height: 30px; }
 .wg-foot:empty { display: none; }
-.wg-foot a { color: var(--accent-text); cursor: pointer; }
-.wg-foot .dot-sep { opacity: .6; }
+/* 换颜色、透明度的小面板 */
+.wg-pop { position: absolute; top: 36px; right: 8px; z-index: 5; width: 232px; padding: 10px 12px 12px; border-radius: 10px; background: var(--panel); color: var(--text); border: 1px solid var(--line-2); box-shadow: var(--shadow); }
+:root body.widget.widget[data-wgc] .wg-pop { --text: #1d1e20; --muted: #8b8f97; background: #fff; border-color: #dfdfdc; }
+:root body.widget.widget[data-wgc="dark"] .wg-pop { --text: #ececed; --muted: #9a9da4; background: #26272b; border-color: #3a3c41; }
+.wg-pop[hidden] { display: none; }
+.wg-pop-t { font-size: 11.5px; color: var(--muted); margin: 0 0 6px; }
+.wg-pop-t + .wg-swatches { margin-bottom: 10px; }
+.wg-swatches { display: flex; flex-wrap: wrap; gap: 7px; }
+.wg-sw { width: 22px; height: 22px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, .15); cursor: pointer; padding: 0; }
+.wg-sw.on { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
+.wg-pop input[type="range"] { width: 100%; accent-color: var(--accent); }
+/* 收成一条竖边 */
+.wg-bar { display: none; }
+body.widget.folded #wg { display: none; }
+body.widget.folded .wg-bar { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; height: 100vh; width: 100vw; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; user-select: none; -webkit-user-select: none; opacity: calc(.55 + var(--wg-a) * .45); }
+body.widget.folded .wg-bar:hover { opacity: 1; }
+.wg-bar-n { font-size: 12px; font-weight: 600; line-height: 1; }
+.wg-bar-n:empty { display: none; }
+.wg-bar-grip { width: 3px; height: 34px; border-radius: 2px; background: rgba(255, 255, 255, .75); }
 @media (prefers-reduced-motion: reduce) {
   .wg-it.flip-in, .wg-it.completing { animation: none; }
 }

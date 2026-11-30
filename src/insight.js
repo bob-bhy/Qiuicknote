@@ -12,7 +12,7 @@ async function focusCard() {
   if (!f.key) {
     return `<div class="focus empty"><div class="fc-h">${icon('target')}<b>今日聚焦</b>${tag}<span class="sp"></span>
       ${f.skipped.length ? `<button class="btn sm ghost" data-act="focus-reset">重新挑</button>` : ''}</div>
-      <p class="fc-why">${finished ? `今天已经做完 ${finished} 件最重要的事了。` : ''}没有特别急的事。可以翻翻「稍后处理」，或者联系一个好久没联系的客户。</p></div>`;
+      <p class="fc-why">${finished ? `今天已经做完 ${finished} 件最重要的事了。` : ''}没有特别急的事。可以翻翻「待安排」，或者联系一个好久没联系的客户。</p></div>`;
   }
   if (r.done) {
     return `<div class="focus done"><div class="fc-h">${icon('award')}<b>今天最重要的一件做完了</b><span class="sp"></span>

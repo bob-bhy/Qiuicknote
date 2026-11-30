@@ -4,9 +4,9 @@ const { listen } = window.__TAURI__.event;
 const VIEWS = [
   ['today', '今天', 'sun'],
   ['plan', '本周计划', 'target'],
-  ['upcoming', '接下来', 'upcoming'],
+  ['upcoming', '未来', 'upcoming'],
   ['calendar', '日历', 'calendar'],
-  ['later', '稍后处理', 'inbox'],
+  ['later', '待安排', 'inbox'],
   ['all', '全部待办', 'layers'],
   ['done', '已完成', 'checkCircle'],
 ];
@@ -16,8 +16,8 @@ function greeting() {
 }
 const SUBTITLE = {
   today: () => { const d = new Date(); return `${d.getMonth() + 1}月${d.getDate()}日 ${WD[d.getDay()]} · ${greeting()}`; },
-  upcoming: () => '以后所有有时间的待办，按日期排好',
-  later: () => '没写时间的待办都在这里，想好时间再设置',
+  upcoming: () => '明天及以后定了时间的待办，按日期排好',
+  later: () => '还没定时间的待办都在这里，想好时间再设置',
   all: () => '所有没完成的待办',
   done: () => '最近完成的事',
 };
@@ -405,12 +405,12 @@ function editForm(it) {
 const box = (items, timeOnly = false) => `<div class="box">${items.map((it) => row(it, timeOnly)).join('')}</div>`;
 const sec = (label, n, cls = '') => `<div class="sec ${cls}"><span>${esc(label)}</span><span class="n">${n}</span></div>`;
 
-// 按日期分组：已过期 → 各天 → 稍后处理
+// 按日期分组：已过期 → 各天 → 待安排
 function byDay(items) {
   const today = new Date();
   const groups = new Map();
   const rank = (it) => {
-    if (it.kind === 'none' || !it.due_at) return ['9999', '稍后处理', ''];
+    if (it.kind === 'none' || !it.due_at) return ['9999', '待安排', ''];
     const d = parseDt(it.due_at);
     if (isOverdue(it) && ymd(d) !== ymd(today)) return ['0000', '已过期', 'red'];
     return [ymd(d), dayTitle(d), ''];
@@ -460,7 +460,7 @@ function emptyState() {
   const e = {
     today: ['sun', '今天没有要做的事', '在上面记一条，或在任何地方按快捷键随手记'],
     upcoming: ['upcoming', '还没有排了时间的待办', '记的时候说上时间，比如「下周三给 GB-LC 报价」'],
-    later: ['inbox', '稍后处理是空的', '没写时间的待办会放在这里'],
+    later: ['inbox', '待安排是空的', '没写时间的待办会放在这里'],
     done: ['checkCircle', '还没有完成的事', ''],
   }[state.query || state.category ? 'x' : state.view] || [state.query ? 'search' : 'layers', state.query ? '没有找到' : '这里是空的', state.query ? '换个关键词试试，比如单号的一部分' : ''];
   return `<div class="empty">${icon(e[0])}<div class="t1">${e[1]}</div><div>${e[2]}</div></div>`;
@@ -611,7 +611,7 @@ document.querySelector('.page').addEventListener('click', async (e) => {
       state.editing = null;
       state.flashId = id;
       const it = { kind, due_at: due ? due.replace('T', ' ') + ':00' : null };
-      toast(due ? `已改到 ${fmtWhen(it)}${repeat ? ' · ' + repeatLabel(repeat) + '重复' : ''}` : '已放进「稍后处理」');
+      toast(due ? `已改到 ${fmtWhen(it)}${repeat ? ' · ' + repeatLabel(repeat) + '重复' : ''}` : '已放进「待安排」');
       await refresh();
       setTimeout(() => { state.flashId = null; }, 2000);
     }
@@ -932,7 +932,7 @@ function renderSettings() {
     <section>
       <h3>${icon('inbox')}没写时间的待办</h3>
       <p class="desc">比如「L-SLA-261126-FT 得发货了」，没说哪天几点。</p>
-      <label class="radio ${!draft.no_time_today ? 'on' : ''}"><input type="radio" name="s-notime" value="later" ${!draft.no_time_today ? 'checked' : ''} /><div><div class="t">放进「稍后处理」，不提醒</div><div class="d">想好时间再设置。</div></div></label>
+      <label class="radio ${!draft.no_time_today ? 'on' : ''}"><input type="radio" name="s-notime" value="later" ${!draft.no_time_today ? 'checked' : ''} /><div><div class="t">放进「待安排」，不提醒</div><div class="d">想好时间再设置。</div></div></label>
       <label class="radio ${draft.no_time_today ? 'on' : ''}"><input type="radio" name="s-notime" value="today" ${draft.no_time_today ? 'checked' : ''} /><div><div class="t">今天 17:00 提醒</div><div class="d">过了 17:00 记的，就明天 9:00 提醒。</div></div></label>
     </section>
     <section>
@@ -993,11 +993,11 @@ function renderSettings() {
       <div id="s-hk-msg" class="msg" style="margin:-4px 0 8px 106px"></div>
       <div class="row"><label>主窗口里</label><div class="keys"><span><span class="kbd">/</span> 或 <span class="kbd">${IS_MAC ? '⌘' : 'Ctrl'} N</span> 记一条</span><span><span class="kbd">${IS_MAC ? '⌘' : 'Ctrl'} F</span> 搜索</span><span><span class="kbd">Esc</span> 取消</span></div></div>
       <div class="row"><label>列表里</label><div class="keys"><span><span class="kbd">↑</span> <span class="kbd">↓</span> 选一条</span><span><span class="kbd">空格</span> 完成</span><span><span class="kbd">T</span> 推到明天</span><span><span class="kbd">E</span> 改时间</span><span><span class="kbd">D</span> 详情</span><span><span class="kbd">P</span> 置顶</span></div></div>
-      <div class="row"><label>拖一拖</label><div class="keys"><span>把待办拖到左边的「今天」「接下来」「稍后处理」、某个分类或日历上的一天，就改到那里</span><span>周计划的一行可以上下拖着排顺序</span></div></div>
+      <div class="row"><label>拖一拖</label><div class="keys"><span>把待办拖到左边的「今天」「未来」「待安排」、某个分类或日历上的一天，就改到那里</span><span>周计划的一行可以上下拖着排顺序</span></div></div>
       <div class="row top"><label>桌面小窗</label><div class="checks">
-        <label class="switch-row"><input id="s-widget" type="checkbox" ${state.settings.widget_on ? 'checked' : ''} />在桌面角落显示今天的待办，可以直接打勾、直接在小窗里记一条</label>
+        <label class="switch-row"><input id="s-widget" type="checkbox" ${state.settings.widget_on ? 'checked' : ''} />在桌面角落显示今天的待办和在小窗里记的，可以直接打勾、直接记一条</label>
         <label class="switch-row"><input id="s-widget-top" type="checkbox" ${state.settings.widget_top ? 'checked' : ''} />钉在最前面，不被别的窗口挡住</label>
-        <div class="help" style="margin:0">小窗拖顶上那一条就能挪位置，拉边缘改大小，下次打开还在原处。${IS_MAC ? '菜单栏' : '托盘'}图标的菜单里也能打开、收起。</div>
+        <div class="help" style="margin:0">小窗拖顶上那一条就能挪位置，拉边缘改大小，下次打开还在原处；右上角能换颜色、调透明度，能收成一条竖线。${IS_MAC ? '菜单栏' : '托盘'}图标的菜单里也能打开、收起。</div>
       </div></div>
       <div class="row"><label>开机启动</label><div><label class="switch-row"><input id="s-auto" type="checkbox" ${draft.autostart ? 'checked' : ''} />开机后自动在后台运行，提醒不会漏</label><div id="s-auto-state" class="help"></div></div></div>
       <div class="row top"><label>关掉窗口</label><div class="help" style="margin:0">关掉主窗口不会退出，随手记留在${IS_MAC ? '屏幕顶上的菜单栏' : '任务栏右下角的托盘'}里继续提醒。要彻底退出，在图标上${IS_MAC ? '点一下' : '右键'} →「退出」。${IS_MAC ? '' : '<br>看不到图标的话，点任务栏右下角的 ^，把随手记的图标拖到任务栏上，以后一眼就能看到有几件过期。'}</div></div>

@@ -34,22 +34,22 @@
   await step('counts', async () => JSON.stringify(await invoke('counts')));
   await step('preview_item', async () => {
     const p = await invoke('preview_item', { raw: '提醒我 L-SLA-261126-FT 得发货了', onDate: null });
-    if (p.kind !== 'none') throw new Error('没写时间应该放进稍后处理，实际：' + JSON.stringify(p));
+    if (p.kind !== 'none') throw new Error('没写时间应该放进待安排，实际：' + JSON.stringify(p));
     return 'later';
   });
-  await step('没写时间 → 稍后处理', async () => {
+  await step('没写时间 → 待安排', async () => {
     const it = await invoke('add_item', { raw: '提醒我 L-SLA-261126-FT 得发货了' });
-    if (!(await items('later')).some((i) => i.id === it.id)) throw new Error('稍后处理里没有');
+    if (!(await items('later')).some((i) => i.id === it.id)) throw new Error('待安排里没有');
     return it.kind;
   });
-  // 模拟在主窗口输入框里记一条、按回车：应该跳到「接下来」并高亮这条
-  await step('输入框回车 → 跳到接下来', async () => {
+  // 模拟在主窗口输入框里记一条、按回车：应该跳到「未来」并高亮这条
+  await step('输入框回车 → 跳到未来', async () => {
     const q = document.getElementById('quick');
     q.value = '明天下午3点 AE-HPC 跟进';
     press(q, 'Enter');
     await sleep(1500);
     const active = document.querySelector('#side .nav.active');
-    if (!active || active.dataset.view !== 'upcoming') throw new Error('没有跳到接下来，当前：' + (active && active.textContent));
+    if (!active || active.dataset.view !== 'upcoming') throw new Error('没有跳到未来，当前：' + (active && active.textContent));
     const el = [...document.querySelectorAll('#list .item')].find((e) => e.textContent.includes('AE-HPC'));
     if (!el) throw new Error('列表里没有刚记的');
     return '高亮：' + el.classList.contains('flash');
@@ -292,7 +292,7 @@
     await invoke('brief_alert');
     return b.text.slice(0, 40);
   });
-  await step('拖延提醒 → 放进稍后处理', async () => {
+  await step('拖延提醒 → 放进待安排', async () => {
     const it = await invoke('add_item', { raw: '今天 23:00 更新 CRM 客户资料' });
     for (let i = 0; i < 3; i++) await invoke('snooze_item', { id: it.id, mode: 'tomorrow' });
     await sleep(900);
@@ -300,8 +300,8 @@
     if (!row) throw new Error('推了 3 次，简报里没有提醒');
     row.querySelector('[data-act="nudge-someday"]').click();
     await sleep(900);
-    if (!(await items('later')).some((i) => i.id === it.id)) throw new Error('没有放进稍后处理');
-    if ([...document.querySelectorAll('#list .nudge.postponed')].some((e) => e.textContent.includes('CRM'))) throw new Error('放进稍后处理后提醒还在');
+    if (!(await items('later')).some((i) => i.id === it.id)) throw new Error('没有放进待安排');
+    if ([...document.querySelectorAll('#list .nudge.postponed')].some((e) => e.textContent.includes('CRM'))) throw new Error('放进待安排后提醒还在');
     return row.querySelector('.nd-t').textContent;
   });
   await step('起草周计划（没设置 AI 按待办列）', async () => {
@@ -578,7 +578,7 @@
     return `本周记了 ${r.created} 条，完成 ${r.done} 件`;
   });
   // ---------- 0.11.0：拖动、键盘、进度环 ----------
-  await step('拖到左边栏「稍后处理」、日历上的一天', async () => {
+  await step('拖到左边栏「待安排」、日历上的一天', async () => {
     const it = await invoke('add_item', { raw: '明天下午3点 DR-AG 回访', onDate: null });
     document.querySelector('#side .nav[data-view="upcoming"]').click();
     await sleep(900);
@@ -609,7 +609,7 @@
     const row = () => document.querySelector(`#list .item[data-id="${it.id}"] .title`);
     await dragTo(row, () => document.querySelector('#side .nav[data-view="later"]'));
     let got = (await invoke('list_items', { view: 'later', category: null, query: null })).find((i) => i.id === it.id);
-    if (!got) throw new Error('拖到稍后处理没生效');
+    if (!got) throw new Error('拖到待安排没生效');
     document.querySelector('#side .nav[data-view="calendar"]').click();
     await sleep(900);
     const d = new Date(Date.now() + 3 * 86400e3);
@@ -679,7 +679,7 @@
     await invoke('delete_item', { id: it.id });
     return order;
   });
-  await step('桌面小窗：打开、在小窗里记一条、打勾、收起', async () => {
+  await step('桌面小窗：打开、记一条（有时间 / 没写时间都马上显示）、打勾、取消、换颜色、收成竖边、关掉', async () => {
     const { listen, emit } = window.__TAURI__.event;
     await invoke('widget_set', { on: true, top: true });
     await sleep(600);
@@ -688,17 +688,37 @@
     let un;
     const res = await new Promise((resolve, reject) => {
       listen('widget-selftest-result', (e) => resolve(e.payload)).then((f) => { un = f; });
-      setTimeout(() => reject(new Error('小窗 8 秒内没回话')), 8000);
-      setTimeout(() => emit('widget-selftest', { raw: '今天 23:57 WG-DESK 小窗记的', find: 'WG-DESK' }), 300);
+      setTimeout(() => reject(new Error('小窗 20 秒内没回话')), 20000);
+      setTimeout(() => emit('widget-selftest', { raw: '今天 23:57 WG-DESK 小窗记的', find: 'WG-DESK', raw2: 'WG-NOTIME 小窗没写时间', find2: 'WG-NOTIME' }), 300);
     }).finally(() => un && un());
     if (!res.ok) throw new Error(res.log.join(' | '));
     const done = (await items('done')).find((i) => i.id === res.id);
     if (!done) throw new Error('小窗里打勾了，但没有记成完成');
+    if (!(await items('later')).some((i) => i.id === res.id2)) throw new Error('小窗里没写时间的不在「待安排」里');
+    const sz0 = await invoke('window_size', { label: 'widget' });
+    await invoke('widget_fold', { fold: true });
+    let sz1;
+    for (let i = 0; i < 15; i++) {
+      await sleep(200);
+      sz1 = await invoke('window_size', { label: 'widget' });
+      if (sz1 && sz1[0] <= 40) break;
+    }
+    if (!(await invoke('get_settings')).widget_folded) throw new Error('收起状态没存上');
+    if (!sz1 || sz1[0] > 40) throw new Error('没收成竖边：' + JSON.stringify(sz1));
+    await invoke('widget_fold', { fold: false });
+    let sz2;
+    for (let i = 0; i < 15; i++) {
+      await sleep(200);
+      sz2 = await invoke('window_size', { label: 'widget' });
+      if (sz2 && sz2[0] >= 200) break;
+    }
+    if (!sz2 || Math.abs(sz2[0] - sz0[0]) > 2 || Math.abs(sz2[1] - sz0[1]) > 2) throw new Error(`展开后大小不对：${JSON.stringify(sz0)} → ${JSON.stringify(sz2)}`);
     await invoke('widget_set', { on: false, top: false });
     await sleep(400);
     if (await invoke('window_visible', { label: 'widget' })) throw new Error('收起以后还显示着');
     await invoke('delete_item', { id: res.id });
-    return res.log.join(' · ');
+    await invoke('delete_item', { id: res.id2 });
+    return res.log.join(' · ') + ` · 竖边 ${sz1.map(Math.round).join('×')}`;
   });
   await step('下班收尾：列出没做完的，明天 / 本周 / 不做了 / 收起', async () => {
     const { listen, emit } = window.__TAURI__.event;

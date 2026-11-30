@@ -207,10 +207,29 @@ pub fn recent(conn: &Connection, since: NaiveDateTime) -> rusqlite::Result<Vec<I
     )
 }
 
+/// 桌面小窗的列表：今天要做的（同「今天」）、在小窗里记的（extra，没做完的不管哪天、有没有时间都显示），
+/// 再加上今天做完的（打了勾的还留在小窗里，可以取消）。没做完的在前，做完的在后。
+pub fn widget_list(conn: &Connection, extra: &[i64], now: NaiveDateTime) -> rusqlite::Result<Vec<Item>> {
+    let day0 = now.date().and_hms_opt(0, 0, 0).unwrap();
+    let tomorrow = fmt_dt(day0 + Duration::days(1));
+    let ids = extra.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    let sql = format!(
+        "SELECT * FROM items WHERE (done = 0 AND (pinned = 1 OR (kind != 'none' AND due_at < ?1) OR id IN ({ids})))
+            OR (done = 1 AND done_at >= ?2)
+         ORDER BY done ASC,
+           CASE WHEN done = 0 THEN pinned ELSE 0 END DESC,
+           CASE WHEN done = 0 THEN COALESCE(due_at, '9999') END ASC,
+           CASE WHEN done = 0 THEN -id END ASC,
+           done_at DESC
+         LIMIT 300"
+    );
+    query(conn, &sql, vec![tomorrow, fmt_dt(day0)])
+}
+
 /// 主窗口的列表。view: today / upcoming / later / all / done / search
 /// - today：今天到期的、已过期的，加上置顶的
-/// - upcoming（接下来）：所有有时间的待办，按时间排
-/// - later（稍后处理）：没有时间的待办
+/// - upcoming（未来）：所有有时间的待办，按时间排
+/// - later（待安排）：没有时间的待办
 pub fn list(
     conn: &Connection,
     view: &str,
@@ -766,6 +785,30 @@ mod tests {
     }
 
     #[test]
+    fn widget_list_shows_added_and_done_today() {
+        let c = mem();
+        let t0 = parse_dt("2026-11-30 10:00").unwrap();
+        let add = |raw: &str| {
+            let p = plan(&parse(raw, t0), t0);
+            insert(&c, raw, raw, &p, t0).unwrap()
+        };
+        let today = add("今天下午3点 GB-LC 报价");
+        let none = add("墨西哥运费");
+        c.execute("UPDATE items SET kind = 'none', due_at = NULL, next_remind_at = NULL WHERE id = ?1", [none]).unwrap();
+        let later = add("下周三 IL-SLA 跟进");
+        let done = add("今天下午4点 对账");
+        complete(&c, done, t0).unwrap();
+        let ids = |v: Vec<Item>| v.iter().map(|i| i.id).collect::<Vec<_>>();
+        assert_eq!(ids(widget_list(&c, &[], t0).unwrap()), vec![today, done]);
+        // 小窗里记的：没写时间的、以后的也显示；没做完的在前，做完的在后
+        let v = widget_list(&c, &[none, later], t0).unwrap();
+        assert_eq!(ids(v), vec![today, later, none, done]);
+        // 明天：昨天做完的就不显示了
+        let t1 = parse_dt("2026-12-01 09:00").unwrap();
+        assert_eq!(ids(widget_list(&c, &[none], t1).unwrap()), vec![today, none]);
+    }
+
+    #[test]
     fn calendar_range() {
         let c = mem();
         let t0 = parse_dt("2026-11-29 15:49").unwrap();
@@ -835,7 +878,7 @@ mod tests {
             insert(&c, raw, raw, &p, t0).unwrap();
         }
         let up = list(&c, "upcoming", None, None, t0).unwrap();
-        // 接下来：所有有时间的，不限 7 天，按时间排
+        // 未来：所有有时间的，不限 7 天，按时间排
         assert_eq!(up.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(), ["今天晚上8点发货", "AE-HPC 下周三提醒我跟进一下", "1月5号续约"]);
         let later = list(&c, "later", None, None, t0).unwrap();
         assert_eq!(later.len(), 1);

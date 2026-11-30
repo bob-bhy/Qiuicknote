@@ -409,7 +409,7 @@ pub fn plan(p: &Parsed, now: NaiveDateTime) -> Plan {
     plan_with(p, now, true)
 }
 
-/// no_time_today：没说时间的待办是否按今天 17:00 提醒；false 就放进「稍后处理」不提醒。
+/// no_time_today：没说时间的待办是否按今天 17:00 提醒；false 就放进「待安排」不提醒。
 pub fn plan_with(p: &Parsed, now: NaiveDateTime, no_time_today: bool) -> Plan {
     let today = now.date();
     if p.date.is_none() && p.time.is_none() {

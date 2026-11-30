@@ -164,7 +164,7 @@ fn due_key(it: &Item) -> String {
 pub struct Change {
     /// 改之前的样子
     pub item: Item,
-    /// due 改时间 / done 标记完成 / someday 放进稍后处理 / rename 改标题 / delete 删除
+    /// due 改时间 / done 标记完成 / someday 放进待安排 / rename 改标题 / delete 删除
     pub action: String,
     pub kind: Kind,
     pub due_at: Option<String>,
@@ -195,7 +195,7 @@ static RE_SHIFT: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// 「把 GB-LC 的订单取消」是要去做的事，所以「取消」不算删除待办
 const DELETE: [&str; 4] = ["删掉", "删除", "删了", "去掉"];
-const SOMEDAY: [&str; 7] = ["放进稍后处理", "放到稍后处理", "放稍后处理", "改成不定时间", "不定时间", "先放着", "以后再说"];
+const SOMEDAY: [&str; 10] = ["放进待安排", "放到待安排", "放待安排", "放进稍后处理", "放到稍后处理", "放稍后处理", "改成不定时间", "不定时间", "先放着", "以后再说"];
 const MOVE: [&str; 20] = [
     "推迟到", "推后到", "往后推到", "推到", "延后到", "延期到", "顺延到", "延到", "挪到", "移到", "提前到", "改到", "改在",
     "调整到", "调到", "换到", "改成", "改为", "设为", "设成",
@@ -397,7 +397,7 @@ pub fn edit_prompt(items: &[Item], text: &str, now: NaiveDateTime) -> (String, S
 只输出一个 JSON 对象，不要输出其他文字，格式：\n\
 {\"changes\":[{\"id\":12,\"action\":\"due\",\"datetime\":\"2026-12-04 10:00\",\"deadline\":false,\"title\":\"\"}],\"reply\":\"一句话说明改了什么\"}\n\
 action 只能是：due（改时间，datetime 填新的时间，格式 YYYY-MM-DD HH:MM；「周五前」这类要在某时间前完成的 deadline 为 true）、\
-done（标记完成）、someday（放进稍后处理，不定时间）、rename（改标题，新标题填在 title）、delete（删除）。\n\
+done（标记完成）、someday（放进待安排，不定时间）、rename（改标题，新标题填在 title）、delete（删除）。\n\
 规则：只说了日期没说时刻的，保留原来的时刻；「推迟一天」「提前两小时」按原来的时间推算；\
 「刚才那条」指最近记的一条；只改用户说到的待办，用户说「都」才改多条；对不上就返回空的 changes，并在 reply 里说明。"
         .to_string();

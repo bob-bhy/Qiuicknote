@@ -218,7 +218,7 @@ fn nudges_from(conn: &Connection, items: &[Row], lines: &[PlanRow], now: NaiveDa
         }
     }
 
-    // 3. 客户多天没动静：本周计划里还没做完的、「稍后处理」里提到的，以及最近两个月常打交道的客户
+    // 3. 客户多天没动静：本周计划里还没做完的、「待安排」里提到的，以及最近两个月常打交道的客户
     let week = plan::week_key(today);
     let mut cands: Vec<String> = Vec::new();
     let mut add = |c: &String| {
@@ -542,7 +542,7 @@ fn covered(existing: &[&PlanRow], text: &str, codes: &[String]) -> bool {
     existing.iter().any(|l| l.text.trim().to_lowercase() == t || codes.iter().any(|c| l.codes.contains(c)))
 }
 
-/// 不用 AI，按本地规则挑：这周要做的待办、过期的、「稍后处理」里提到客户的、很久没跟进的客户
+/// 不用 AI，按本地规则挑：这周要做的待办、过期的、「待安排」里提到客户的、很久没跟进的客户
 pub fn draft_local(conn: &Connection, week: &str, sections: &[String], now: NaiveDateTime, stale_days: i64) -> rusqlite::Result<Vec<Suggestion>> {
     let items = load_items(conn, now)?;
     let lines = load_plan(conn, now)?;
@@ -581,7 +581,7 @@ pub fn draft_local(conn: &Connection, week: &str, sections: &[String], now: Naiv
         push(&mut out, &format!("跟进 {}", n.code), std::slice::from_ref(&n.code), format!("{} 天没动静", n.days));
     }
     for i in items.iter().filter(|i| !i.done && i.kind == "none" && !i.codes.is_empty() && days_between(i.created.date(), today) <= 14) {
-        push(&mut out, &i.title, &i.codes, "稍后处理里的".into());
+        push(&mut out, &i.title, &i.codes, "待安排里的".into());
     }
     Ok(out)
 }

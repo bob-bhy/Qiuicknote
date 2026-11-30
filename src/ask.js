@@ -12,7 +12,7 @@ function askChangeDesc(c) {
   const arrow = icon('arrowRight');
   switch (c.action) {
     case 'due': return `<span class="was">${esc(fmtWhen(c.item))}</span>${arrow}<b>${esc(fmtWhen({ kind: c.kind, due_at: c.due_at }))}</b>`;
-    case 'someday': return `<span class="was">${esc(fmtWhen(c.item))}</span>${arrow}<b>稍后处理</b>`;
+    case 'someday': return `<span class="was">${esc(fmtWhen(c.item))}</span>${arrow}<b>待安排</b>`;
     case 'done': return '<b class="ok">标记完成</b>';
     case 'rename': return `${arrow}<b>${esc(c.title)}</b>`;
     case 'delete': return '<b class="danger">删除</b>';
@@ -166,7 +166,7 @@ function changedText(changes) {
   const t = c.item.title.length > 14 ? c.item.title.slice(0, 14) + '…' : c.item.title;
   switch (c.action) {
     case 'due': return `「${t}」改到 ${fmtWhen({ kind: c.kind, due_at: c.due_at })}`;
-    case 'someday': return `「${t}」放进了稍后处理`;
+    case 'someday': return `「${t}」放进了待安排`;
     case 'done': return `「${t}」已完成`;
     case 'rename': return '标题改好了';
     case 'delete': return `「${t}」已删除`;

@@ -83,7 +83,7 @@ function animateRings(root) {
 }
 
 // ---------- 拖动 ----------
-// 待办：拖到左边栏的「今天」「接下来」「稍后处理」「已完成」、某个分类，或者日历上的某一天
+// 待办：拖到左边栏的「今天」「未来」「待安排」「已完成」、某个分类，或者日历上的某一天
 // 周计划：上下拖动调整顺序，也能拖到别的栏
 const drag = { on: false };
 let swallowClick = false;
@@ -115,7 +115,7 @@ function startDrag() {
   g.innerHTML = `${icon(drag.kind === 'plan' ? 'target' : 'check')}<span>${esc(dragLabel(drag.el).slice(0, 40))}</span>`;
   document.body.appendChild(g);
   drag.ghost = g;
-  if (drag.kind === 'item') document.body.insertAdjacentHTML('beforeend', '<div class="drag-tip">拖到左边的「今天」「接下来」「稍后处理」、某个分类，或日历上的一天</div>');
+  if (drag.kind === 'item') document.body.insertAdjacentHTML('beforeend', '<div class="drag-tip">拖到左边的「今天」「未来」「待安排」、某个分类，或日历上的一天</div>');
 }
 
 function clearMarks() {
@@ -132,7 +132,7 @@ function findTarget(x, y) {
       if (nav.dataset.cat !== undefined) return { el: nav, to: 'cat:' + nav.dataset.cat, label: `分类「${nav.dataset.cat}」` };
       if (v === 'today') return { el: nav, to: 'today', label: '今天' };
       if (v === 'upcoming') return { el: nav, to: 'tomorrow', label: '明天' };
-      if (v === 'later') return { el: nav, to: 'later', label: '稍后处理' };
+      if (v === 'later') return { el: nav, to: 'later', label: '待安排' };
       if (v === 'done') return { el: nav, to: 'done', label: '已完成' };
       return null;
     }
@@ -216,7 +216,7 @@ async function dropItem(id, t) {
   if (t.el.matches('#side .nav')) bumpNav(t.el.dataset.cat !== undefined ? `.nav.cat[data-cat="${CSS.escape(t.el.dataset.cat)}"]` : `.nav[data-view="${t.el.dataset.view}"]`);
   flash(id);
   if (t.to.startsWith('cat:')) return toast(`已放进${t.label}`);
-  if (t.to === 'later') return toast('已放进「稍后处理」');
+  if (t.to === 'later') return toast('已放进「待安排」');
   toast(`已改到 ${fmtWhen(it)}`);
 }
 
