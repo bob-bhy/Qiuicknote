@@ -115,6 +115,31 @@ pub fn week(conn: &Connection, week: &str, sections: &[String], now: NaiveDateTi
     Ok(Week { week: week.to_string(), current: week == week_key(now.date()), sections: secs, lines, carried })
 }
 
+#[derive(Debug, Serialize, PartialEq)]
+pub struct WeekSum {
+    pub week: String,
+    pub done: i64,
+    pub total: i64,
+    /// 这一周每一栏的前几行，列表里给个大概
+    pub preview: Vec<String>,
+}
+
+/// 有内容的每一周（新的在前），最多 260 周（5 年）
+pub fn history(conn: &Connection) -> rusqlite::Result<Vec<WeekSum>> {
+    let mut st = conn.prepare(
+        "SELECT week, COALESCE(SUM(done), 0), COUNT(*) FROM plan_lines WHERE deleted = 0
+         GROUP BY week ORDER BY week DESC LIMIT 260",
+    )?;
+    let mut list: Vec<WeekSum> = st
+        .query_map([], |r| Ok(WeekSum { week: r.get(0)?, done: r.get(1)?, total: r.get(2)?, preview: vec![] }))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut pv = conn.prepare("SELECT text FROM plan_lines WHERE week = ?1 AND deleted = 0 ORDER BY pos, id LIMIT 3")?;
+    for w in &mut list {
+        w.preview = pv.query_map([&w.week], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    }
+    Ok(list)
+}
+
 pub fn counts(conn: &Connection, week: &str) -> rusqlite::Result<(i64, i64)> {
     conn.query_row(
         "SELECT COALESCE(SUM(done), 0), COUNT(*) FROM plan_lines WHERE week = ?1 AND deleted = 0",
@@ -507,6 +532,18 @@ mod tests {
     }
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn history_lists_weeks_newest_first() {
+        let c = mem();
+        let now = t("2026-11-30 10:00:00");
+        add(&c, "2026-11-16", "A", &s(&["一", "二"]), None, now).unwrap();
+        let ids = add(&c, "2026-11-30", "A", &s(&["三"]), None, now).unwrap();
+        set_done(&c, ids[0], true, now).unwrap();
+        let h = history(&c).unwrap();
+        assert_eq!(h.iter().map(|w| (w.week.as_str(), w.done, w.total)).collect::<Vec<_>>(), vec![("2026-11-30", 1, 1), ("2026-11-16", 0, 2)]);
+        assert_eq!(h[1].preview, vec!["一", "二"]);
     }
 
     #[test]

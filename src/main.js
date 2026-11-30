@@ -3,6 +3,7 @@ const { listen } = window.__TAURI__.event;
 
 const VIEWS = [
   ['today', '今天', 'sun'],
+  ['next7', '未来7天', 'week7'],
   ['plan', '本周计划', 'target'],
   ['upcoming', '未来', 'upcoming'],
   ['calendar', '日历', 'calendar'],
@@ -16,6 +17,7 @@ function greeting() {
 }
 const SUBTITLE = {
   today: () => { const d = new Date(); return `${d.getMonth() + 1}月${d.getDate()}日 ${WD[d.getDay()]} · ${greeting()}`; },
+  next7: () => { const a = new Date(); const b = new Date(a.getFullYear(), a.getMonth(), a.getDate() + 6); return `今天到 ${b.getMonth() + 1}月${b.getDate()}日，一天一天排好`; },
   upcoming: () => '明天及以后定了时间的待办，按日期排好',
   later: () => '还没定时间的待办都在这里，想好时间再设置',
   all: () => '所有没完成的待办',
@@ -158,7 +160,7 @@ async function renderSide() {
   const [c, s] = await Promise.all([invoke('counts'), invoke('stats', { start: heatStart() })]);
   state.counts = c;
   state.stats = s;
-  const num = { today: c.today, upcoming: c.upcoming, later: c.later, plan: c.plan_total ? `${c.plan_done} / ${c.plan_total}` : 0 };
+  const num = { today: c.today, next7: c.next7, upcoming: c.upcoming, later: c.later, plan: c.plan_total ? `${c.plan_done} / ${c.plan_total}` : 0 };
   const isActive = (k) => (state.view === k && !state.category && !state.query ? 'active' : '');
   let h = `<div class="brand"><div class="logo">${icon('check')}</div><span>随手记</span></div>`;
   for (const [k, label, ic] of VIEWS) {
@@ -307,7 +309,10 @@ function actBtn(act, ic, title, cls = '') {
   return `<button class="icon-btn sm ${cls}" data-act="${act}" title="${title}">${icon(ic)}</button>`;
 }
 
+// 画到列表上的待办，右键菜单要用
+const ITEM_CACHE = new Map();
 function row(it, timeOnly = false) {
+  ITEM_CACHE.set(it.id, it);
   const od = isOverdue(it);
   const review = it.needs_review && !it.done;
   const cls = ['item', od ? 'overdue' : '', review ? 'review' : '', it.done ? 'done' : '', state.flashId === it.id ? 'flash' : '',
@@ -425,6 +430,33 @@ function byDay(items) {
     .map(([key, g]) => sec(g.label, g.items.length, g.cls) + box(g.items, key !== '0000' && key !== '9999')).join('');
 }
 
+// 未来 7 天：已过期的放最上面，然后今天起每天一组；没事的日子也列出来，一眼看出哪天空
+function next7Groups(items) {
+  const n = new Date();
+  const today = ymd(n);
+  let h = '';
+  const overdue = items.filter((i) => i.due_at.slice(0, 10) < today);
+  if (overdue.length) h += sec('已过期', overdue.length, 'red') + box(overdue);
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(n.getFullYear(), n.getMonth(), n.getDate() + i);
+    const key = ymd(d);
+    const list = items.filter((it) => it.due_at.slice(0, 10) === key);
+    const info = typeof dayInfo === 'function' ? dayInfo(d) : {};
+    const tag = info.off ? ` · ${info.off}放假` : info.work ? ` · ${info.work}调休上班` : info.fest ? ` · ${info.festName}` : '';
+    const wkend = (d.getDay() === 0 || d.getDay() === 6) && !info.work;
+    h += `<div class="day7 ${list.length ? '' : 'empty7'} ${info.off || (wkend && !info.work) ? 'rest' : ''}" data-date="${key}">` + sec(dayTitle(d) + tag, list.length || '') +
+      (list.length ? box(list, true) : `<div class="none7">没有安排${i ? '' : '，今天可以轻松点'}</div>`) + '</div>';
+  }
+  return h;
+}
+
+let holidaysLoaded = false;
+async function ensureHolidays() {
+  if (holidaysLoaded) return;
+  holidaysLoaded = true;
+  await loadHolidays();
+}
+
 function todayGroups(items) {
   const today = ymd(new Date());
   const pinned = items.filter((i) => i.pinned);
@@ -475,7 +507,7 @@ function banners() {
       : `<div class="banner info">${icon('refresh')}<div class="grow">有新版本 ${esc(state.update.version)}。<a data-act="install-update">现在更新</a>${state.update.notes ? `<div class="notes">${esc(state.update.notes)}</div>` : ''}</div></div>`;
   }
   if (state.hotkeyError) h += `<div class="banner">${icon('bell')}<div class="grow">${esc(state.hotkeyError)} <a data-act="go-settings">去设置</a></div></div>`;
-  if (!hasKey() && ['today', 'upcoming', 'later'].includes(state.view) && !state.query) {
+  if (!hasKey() && ['today', 'next7', 'upcoming', 'later'].includes(state.view) && !state.query) {
     h += `<div class="banner">${icon('sparkle')}<div class="grow">还没设置 AI：现在按本地规则识别时间，标题就是原话。<a data-act="go-settings">去设置 AI</a></div></div>`;
   }
   return h;
@@ -502,8 +534,11 @@ async function renderList() {
   let h = banners();
   if (view === 'today' && !state.category) h += (await focusCard()) + (await briefCard());
   if (tok !== renderSeq) return;
-  if (!items.length) h += emptyState();
+  if (view === 'next7' && !state.category) await ensureHolidays();
+  if (tok !== renderSeq) return;
+  if (!items.length && view !== 'next7') h += emptyState();
   else if (view === 'today' && !state.category) h += todayGroups(items);
+  else if (view === 'next7') h += next7Groups(items);
   else if ((view === 'upcoming' || view === 'all') && !state.query) h += byDay(items);
   else h += box(items);
   listEl.innerHTML = h;
@@ -900,6 +935,20 @@ function voiceNote(st) {
 let draft = null;
 let draftProvider = null;
 
+// 设置分成几页，点上面的标签切换，不用一直往下滑
+const SET_TABS = [
+  ['ai', 'AI', 'sparkle'], ['todo', '待办和分类', 'layers'], ['assist', '提醒和助手', 'bell'], ['plan', '周计划', 'target'],
+  ['look', '外观和快捷键', 'sun'], ['data', '备份和导出', 'database'], ['about', '关于', 'refresh'],
+];
+function showSetTab(tab) {
+  state.setTab = tab;
+  listEl.querySelectorAll('.settings section[data-tab]').forEach((sec) => { sec.hidden = sec.dataset.tab !== tab; });
+  listEl.querySelectorAll('.set-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.setTab === tab));
+  // 备份、关于这两页点了就生效，不用「保存设置」
+  const bar = listEl.querySelector('.save-bar');
+  if (bar) bar.hidden = tab === 'data' || tab === 'about';
+}
+
 function renderSettings() {
   if (!draft) draft = JSON.parse(JSON.stringify(state.settings));
   if (!draftProvider) draftProvider = draft.provider;
@@ -910,8 +959,10 @@ function renderSettings() {
   const cats = state.settings.categories;
   const psecs = state.settings.plan_sections;
   const n = state.counts ? state.counts.categories : {};
+  const tab = state.setTab || 'ai';
   listEl.innerHTML = `<div class="settings">
-    <section>
+    <div class="set-tabs">${SET_TABS.map(([k, l, ic]) => `<button class="${k === tab ? 'on' : ''}" data-set-tab="${k}">${icon(ic)}${l}</button>`).join('')}</div>
+    <section data-tab="ai">
       <h3>${icon('sparkle')}AI 整理</h3>
       <p class="desc">记下的话会交给 AI 整理成标题、分类和时间。每家的 API Key 分开保存，只存在这台电脑上。</p>
       <div class="row"><label>使用</label><select id="s-provider">${opts(draft.provider)}</select></div>
@@ -929,13 +980,13 @@ function renderSettings() {
       <div style="margin-top:12px"><button class="btn" id="s-test">用例句测试</button></div>
       <div id="s-test-msg" class="msg"></div>
     </section>
-    <section>
+    <section data-tab="todo">
       <h3>${icon('inbox')}没写时间的待办</h3>
       <p class="desc">比如「L-SLA-261126-FT 得发货了」，没说哪天几点。</p>
       <label class="radio ${!draft.no_time_today ? 'on' : ''}"><input type="radio" name="s-notime" value="later" ${!draft.no_time_today ? 'checked' : ''} /><div><div class="t">放进「待安排」，不提醒</div><div class="d">想好时间再设置。</div></div></label>
       <label class="radio ${draft.no_time_today ? 'on' : ''}"><input type="radio" name="s-notime" value="today" ${draft.no_time_today ? 'checked' : ''} /><div><div class="t">今天 17:00 提醒</div><div class="d">过了 17:00 记的，就明天 9:00 提醒。</div></div></label>
     </section>
-    <section>
+    <section data-tab="todo">
       <h3>${icon('layers')}分类</h3>
       <p class="desc">AI 会从这些分类里选。改名后，已有的待办跟着改；删除后，那些待办变成未分类。也可以在左边栏「分类」旁点 + 添加。</p>
       <div class="cat-list">${cats.map((c, i) => `<div class="cat-row" data-cat="${esc(c)}">
@@ -948,7 +999,7 @@ function renderSettings() {
       </div>
       <div id="s-cat-msg" class="msg"></div>
     </section>
-    <section>
+    <section data-tab="assist">
       <h3>${icon('sparkle')}AI 助手</h3>
       <p class="desc">每天早上的简报、拖延提醒、起草周计划、语音记一条。设置了 AI 由 AI 来写；没设置也会按本地规则提醒你。</p>
       <div class="row"><label>今日简报</label><label class="switch-row"><input id="s-brief" type="checkbox" ${draft.brief_on ? 'checked' : ''} />每天 9:00 弹出今日简报：今天要做的、过期的、该跟进的客户</label></div>
@@ -961,7 +1012,7 @@ function renderSettings() {
       <p class="help" style="margin:-4px 0 0 106px">待办往后推了 3 次、过期 3 天以上的，也会在简报里提醒。</p>
       <div class="row top"><label>语音记一条</label><div class="voice-note">${voiceNote(draft)}</div></div>
     </section>
-    <section>
+    <section data-tab="plan">
       <h3>${icon('target')}周计划</h3>
       <p class="desc">每周一张，照你的「本周工作台」分成几栏。栏目改名后，以前几周的也跟着改；删除一栏只删这周和以后的，以前几周的翻回去还能看到。</p>
       <div class="cat-list">${psecs.map((c, i) => `<div class="cat-row" data-psec="${esc(c)}">
@@ -977,14 +1028,14 @@ function renderSettings() {
         <label class="switch-row"><input id="s-plan-fri" type="checkbox" ${draft.plan_friday ? 'checked' : ''} />周五 17:00 提醒我回顾这一周</label>
       </div></div>
     </section>
-    <section>
+    <section data-tab="look">
       <h3>${icon('sun')}外观</h3>
       <p class="desc">点一下就生效，主窗口、桌面小窗、提醒和记一条的输入框一起变。</p>
       <div class="row"><label>颜色</label><div class="seg look-seg">${[['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([k, l]) => `<button class="${state.settings.theme === k ? 'on' : ''}" data-look="theme" data-v="${k}">${l}</button>`).join('')}</div></div>
       <div class="row"><label>主题色</label><div class="swatches">${ACCENT_NAMES.map(([k, l]) => `<button class="sw ${state.settings.accent === k ? 'on' : ''}" data-look="accent" data-v="${k}" title="${l}" style="--c:${k === 'blue' ? '#3b6cf6' : ACCENTS[k][0][0]}"><i></i><span>${l}</span></button>`).join('')}</div></div>
       <div class="row"><label>字号</label><div class="seg look-seg">${[['s', '小'], ['m', '标准'], ['l', '大'], ['xl', '特大']].map(([k, l]) => `<button class="${state.settings.font_size === k ? 'on' : ''}" data-look="font_size" data-v="${k}">${l}</button>`).join('')}</div></div>
     </section>
-    <section>
+    <section data-tab="look">
       <h3>${icon('settings')}快捷键与启动</h3>
       <p class="desc">在任何软件里都能按的快捷键。点一下框，再按下想用的组合键；${IS_MAC ? '⌘、⌥、⌃' : 'Ctrl、Alt'} 至少按一个。改完点最下面的「保存设置」。</p>
       ${[['s-hotkey', '记一条', draft.hotkey, false], ['s-hotkey-main', '打开主窗口', draft.hotkey_main, true], ['s-hotkey-widget', '桌面小窗', draft.hotkey_widget, true]].map(([id, l, v, opt]) => `<div class="row"><label>${l}</label><div class="inline">
@@ -1002,17 +1053,17 @@ function renderSettings() {
       <div class="row"><label>开机启动</label><div><label class="switch-row"><input id="s-auto" type="checkbox" ${draft.autostart ? 'checked' : ''} />开机后自动在后台运行，提醒不会漏</label><div id="s-auto-state" class="help"></div></div></div>
       <div class="row top"><label>关掉窗口</label><div class="help" style="margin:0">关掉主窗口不会退出，随手记留在${IS_MAC ? '屏幕顶上的菜单栏' : '任务栏右下角的托盘'}里继续提醒。要彻底退出，在图标上${IS_MAC ? '点一下' : '右键'} →「退出」。${IS_MAC ? '' : '<br>看不到图标的话，点任务栏右下角的 ^，把随手记的图标拖到任务栏上，以后一眼就能看到有几件过期。'}</div></div>
     </section>
-    <section>
+    <section data-tab="data">
       <h3>${icon('database')}数据备份</h3>
       <p class="desc">每天自动备份一份，保留最近 30 天。误删了、改乱了、换了电脑，都能从备份恢复。</p>
       <div id="s-backup"><div class="muted small">正在读取备份…</div></div>
     </section>
-    <section>
+    <section data-tab="data">
       <h3>${icon('download')}导出</h3>
       <p class="desc">所有待办（包括已完成的）和每周的计划导出成表格，可以用 Excel 打开、筛选、打印。</p>
       <div class="inline"><button class="btn sm" data-bk="export-xlsx">${icon('download')}导出 Excel</button><button class="btn sm" data-bk="export-csv">导出 CSV</button></div>
     </section>
-    <section>
+    <section data-tab="about">
       <h3>${icon('refresh')}版本与更新</h3>
       <div class="inline"><span>当前版本 <b id="s-version"></b></span><button class="btn sm" id="s-check">检查更新</button></div>
       <div id="s-update-msg" class="msg"></div>
@@ -1020,6 +1071,7 @@ function renderSettings() {
     </section>
     <div class="save-bar"><button class="btn primary" id="s-save">保存设置</button><span id="s-save-msg" class="msg"></span></div>
   </div>`;
+  showSetTab(tab);
   fillVersion();
   fillBackup();
   fillAutostart();
@@ -1184,6 +1236,7 @@ listEl.addEventListener('click', async (e) => {
     return;
   }
   const t = e.target.closest('button, [data-p]') || e.target;
+  if (t.dataset.setTab) { showSetTab(t.dataset.setTab); $('scroll').scrollTop = 0; return; }
   if (t.dataset.look) {
     // 外观点了就生效：按钮先变，再让所有窗口跟着变
     t.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === t));
@@ -1440,6 +1493,7 @@ async function renderCalendar() {
   const start = new Date(m.getFullYear(), m.getMonth(), 1 - ((m.getDay() + 6) % 7));
   const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 42);
   const tok = renderSeq;
+  await ensureHolidays();
   const items = await invoke('list_range', { start: ymd(start), end: ymd(end) });
   await loadDetail(items);
   if (tok !== renderSeq) return;
@@ -1451,18 +1505,24 @@ async function renderCalendar() {
     const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
     const key = ymd(d);
     const list = byDate[key] || [];
-    const cls = ['cal-day', d.getMonth() !== m.getMonth() ? 'other' : '', key === ymd(today) ? 'today' : '', key === state.calSel ? 'sel' : ''].join(' ');
+    const info = dayInfo(d);
+    const cls = ['cal-day', d.getMonth() !== m.getMonth() ? 'other' : '', key === ymd(today) ? 'today' : '', key === state.calSel ? 'sel' : '',
+      info.off ? 'off' : '', info.work ? 'work' : ''].join(' ');
     const chips = list.slice(0, 3).map((it) => {
       const c = it.done ? 'done' : isOverdue(it) ? 'overdue' : it.needs_review ? 'review' : '';
+      ITEM_CACHE.set(it.id, it);
       return `<div class="chip ${c}" data-id="${it.id}" title="${esc(it.title)} · 可以拖到别的日子">${esc(it.title)}</div>`;
     }).join('');
     const more = list.length > 3 ? `<div class="more">还有 ${list.length - 3} 件</div>` : '';
-    h += `<div class="${cls}" data-act="cal-day" data-date="${key}"><div class="num">${d.getDate()}</div>${chips}${more}</div>`;
+    const hol = info.off ? `<span class="hol off" title="${esc(info.off)}放假">休</span>` : info.work ? `<span class="hol work" title="${esc(info.work)}调休，要上班">班</span>` : '';
+    const tipText = [info.lunar && '农历' + info.lunar, info.festName, info.off && info.off + '放假', info.work && info.work + '调休上班'].filter(Boolean).join(' · ');
+    h += `<div class="${cls}" data-act="cal-day" data-date="${key}" title="${esc(tipText)}"><div class="num"><b>${d.getDate()}</b><span class="lu ${info.fest ? 'fest' : info.term ? 'term' : ''}">${esc(info.text)}</span>${hol}</div>${chips}${more}</div>`;
   }
   h += '</div>';
   const sel = parseDt(state.calSel + ' 00:00:00');
   const dayItems = (byDate[state.calSel] || []).slice().sort((a, b) => a.done - b.done);
-  h += sec(dayTitle(sel), dayItems.length ? `${dayItems.length} 件 · 在上面记一条会记在这天` : '在上面记一条会记在这天');
+  const selInfo = dayInfoLine(sel);
+  h += sec(dayTitle(sel) + (selInfo ? ' · ' + selInfo : ''), dayItems.length ? `${dayItems.length} 件 · 在上面记一条会记在这天` : '在上面记一条会记在这天');
   h += dayItems.length ? box(dayItems, true) : '<div class="empty" style="padding:20px 0">这天没有待办</div>';
   listEl.innerHTML = h;
   afterRender();

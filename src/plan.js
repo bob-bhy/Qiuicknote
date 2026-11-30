@@ -44,6 +44,7 @@ function planHeadExtra(wk) {
   }
   extra += `<div class="week-nav"><button class="btn sm ai-btn" data-act="plan-draft" title="${hasKey() ? '根据上周的计划、待办和最近记的事，起草这周的计划' : '按这周要做的待办列一份（设置 AI 后会写得更好）'}">${icon('sparkle')}AI 起草</button>
     ${wk.current ? '' : '<button class="btn sm" data-act="plan-this">回到本周</button>'}
+    <button class="btn sm ${state.planHist ? 'on' : ''}" data-act="plan-hist" title="看以前每一周的计划和完成情况">${icon('clock')}历史</button>
     <button class="icon-btn" data-act="plan-prev" title="上一周">${icon('chevronLeft')}</button>
     <button class="icon-btn" data-act="plan-next" title="下一周">${icon('chevronRight')}</button></div>`;
   return { sub, extra };
@@ -130,7 +131,13 @@ async function renderPlan() {
     return { n: 0 };
   };
   if (state.planDraft && !state.planDraft.loading && state.planDraft.week !== wk.week) state.planDraft = null;
-  let h = banners() + planBanner(wk) + draftPanel() + '<div class="plan-grid">';
+  let hist = '';
+  if (state.planHist) {
+    const list = await invoke('plan_history');
+    if (tok !== renderSeq) return;
+    hist = planHistPanel(list, wk.week);
+  }
+  let h = banners() + hist + planBanner(wk) + draftPanel() + '<div class="plan-grid">';
   for (const sec of wk.sections) {
     const lines = wk.lines.filter((l) => l.section === sec);
     const done = lines.filter((l) => l.done).length;
@@ -156,6 +163,30 @@ async function renderPlan() {
     inp.focus();
     inp.setSelectionRange(inp.value.length, inp.value.length);
   }
+}
+
+// 历史周计划：有内容的每一周，按月份分组，点一下跳过去
+function planHistPanel(list, viewing) {
+  const cur = ymd(mondayOf(new Date()));
+  if (!list.length) return `<div class="plan-hist"><div class="ph-empty">还没有以前的周计划。每周写的计划都会留在这里，随时翻回去看。</div></div>`;
+  const total = list.reduce((a, w) => a + w.total, 0);
+  const done = list.reduce((a, w) => a + w.done, 0);
+  let h = `<div class="plan-hist"><div class="ph-top"><b>历史周计划</b><span class="muted">共 ${list.length} 周 · 完成 ${done} / ${total} 项（${total ? Math.round((done / total) * 100) : 0}%）</span>
+    <span class="sp"></span><button class="icon-btn xs" data-act="plan-hist" title="收起">${icon('up')}</button></div><div class="ph-list">`;
+  let month = '';
+  for (const w of list) {
+    const mon = parseDt(w.week + ' 00:00:00');
+    const m = `${mon.getFullYear()} 年 ${mon.getMonth() + 1} 月`;
+    if (m !== month) { month = m; h += `<div class="ph-month">${m}</div>`; }
+    const p = w.total ? w.done / w.total : 0;
+    const diff = Math.round((mon - parseDt(cur + ' 00:00:00')) / (7 * 86400000));
+    const tag = diff === 0 ? '本周' : diff === -1 ? '上周' : diff === 1 ? '下周' : diff > 1 ? `${diff} 周后` : '';
+    h += `<button class="ph-row ${w.week === viewing ? 'on' : ''}" data-act="plan-go" data-week="${w.week}">
+      <span class="ph-d">${md(mon)} – ${md(addDays(mon, 6))}<i>第 ${isoWeek(mon)} 周${tag ? ' · ' + tag : ''}</i></span>
+      <span class="ph-pv">${esc(w.preview.join('、'))}</span>
+      <span class="bar"><i style="width:${(p * 100).toFixed(0)}%"></i></span><span class="ph-n ${w.done === w.total ? 'all' : ''}">${w.done} / ${w.total}</span></button>`;
+  }
+  return h + '</div></div>';
 }
 
 // 换掉列表内容时，正在编辑的输入框会失去焦点，这时候不算「点了别处」
@@ -263,6 +294,17 @@ async function planAction(act, btn) {
       state.planWeek = ymd(addDays(mon, act === 'plan-prev' ? -7 : 7));
       state.planNew = state.planEdit = state.planRemind = null;
       return renderList();
+    case 'plan-hist':
+      state.planHist = !state.planHist;
+      renderHead();
+      return renderPlan();
+    case 'plan-go':
+      state.planWeek = btn.dataset.week === ymd(mondayOf(new Date())) ? null : btn.dataset.week;
+      state.planNew = state.planEdit = state.planRemind = null;
+      state.planHist = false;
+      await renderList();
+      $('scroll').scrollTop = 0;
+      return;
     case 'plan-this':
       state.planWeek = null;
       state.planNew = state.planEdit = state.planRemind = null;

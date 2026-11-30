@@ -802,6 +802,121 @@
     await sleep(500);
     return '显示成 ' + label;
   });
+  // ---------- 0.16：未来 7 天、右键菜单、农历节假日、设置分页、历史周计划 ----------
+  const waitFor = async (fn, ms = 4000) => { for (let t = 0; t < ms / 100; t++) { const v = fn(); if (v) return v; await sleep(100); } return fn(); };
+  await step('未来7天：一天一组，空的日子也列出来', async () => {
+    const it = await invoke('add_item', { raw: '3天后上午10点 N7-TEST 跟进', onDate: null });
+    const far = await invoke('add_item', { raw: '30天后上午10点 N7-FAR 跟进', onDate: null });
+    document.querySelector('#side .nav[data-view="next7"]').click();
+    const ok = await waitFor(() => document.querySelectorAll('#list .day7').length === 7 && document.querySelector(`#list .item[data-id="${it.id}"]`));
+    const n = document.querySelectorAll('#list .day7').length;
+    const txt = document.getElementById('list').textContent;
+    await invoke('delete_item', { id: it.id });
+    await invoke('delete_item', { id: far.id });
+    if (n !== 7) throw new Error('应该有 7 天，实际 ' + n);
+    if (!ok) throw new Error('3 天后的那条不在未来7天里');
+    if (txt.includes('N7-FAR')) throw new Error('30 天后的也显示出来了');
+    const c = await invoke('counts');
+    return 'next7=' + c.next7;
+  });
+  await step('右键菜单：改时间、设分类、删除', async () => {
+    const it = await invoke('add_item', { raw: '右键测试 RC-01', onDate: null });
+    document.querySelector('#side .nav[data-view="later"]').click();
+    const rowOf = () => document.querySelector(`#list .item[data-id="${it.id}"]`);
+    await waitFor(rowOf);
+    const rc = (el) => { const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 40, clientY: r.top + 10 })); };
+    const menuBtn = (label, root = document) => [...root.querySelectorAll('.ctx-menu .ctx-it')].find((b) => b.textContent.includes(label));
+    rc(rowOf().querySelector('.title'));
+    if (!document.querySelector('.ctx-menu')) throw new Error('右键没有弹出菜单');
+    // 改时间 → 明天 9:00
+    menuBtn('改时间').click();
+    await sleep(100);
+    const sub = document.querySelector('.ctx-menu.ctx-sub');
+    if (!sub) throw new Error('改时间没有子菜单');
+    menuBtn('明天 9:00', sub).click();
+    let got;
+    for (let t = 0; t < 20; t++) { got = (await items('all')).find((i) => i.id === it.id); if (got.due_at) break; await sleep(150); }
+    if (!got.due_at || !got.due_at.endsWith('09:00:00')) throw new Error('改时间没生效：' + got.due_at);
+    // 设分类
+    document.querySelector('#side .nav[data-view="all"]').click();
+    await waitFor(rowOf);
+    rc(rowOf().querySelector('.title'));
+    menuBtn('设分类').click();
+    await sleep(100);
+    const cat = (await invoke('get_settings')).categories[1];
+    menuBtn(cat, document.querySelector('.ctx-menu.ctx-sub')).click();
+    for (let t = 0; t < 20; t++) { got = (await items('all')).find((i) => i.id === it.id); if (got.category === cat) break; await sleep(150); }
+    if (got.category !== cat) throw new Error('设分类没生效：' + got.category);
+    // 删除要点两下
+    await waitFor(rowOf);
+    await sleep(300);
+    rc(rowOf().querySelector('.title'));
+    const del = menuBtn('删除');
+    del.click();
+    if (!document.querySelector('.ctx-menu')) throw new Error('点一下删除菜单就关了，没让确认');
+    del.click();
+    await sleep(500);
+    if ((await items('all')).some((i) => i.id === it.id)) throw new Error('删除没生效');
+    // 空白处右键不弹浏览器菜单
+    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+    document.getElementById('head').dispatchEvent(ev);
+    if (!ev.defaultPrevented) throw new Error('空白处还会弹出浏览器菜单');
+    return got.due_at + ' · ' + cat;
+  });
+  await step('日历：农历、节气、节假日（休 / 班）', async () => {
+    document.querySelector('#side .nav[data-view="calendar"]').click();
+    await waitFor(() => document.querySelector('.cal-day .lu'));
+    state.calMonth = new Date(2027, 1, 1);
+    state.calSel = '2027-02-06';
+    renderHead();
+    await renderCalendar();
+    const cell = (d) => document.querySelector(`.cal-day[data-date="${d}"]`);
+    const lu = (d) => cell(d).querySelector('.lu').textContent;
+    const hol = (d) => (cell(d).querySelector('.hol') || {}).textContent || '';
+    const res = [lu('2027-02-05'), lu('2027-02-06'), lu('2027-02-04'), lu('2027-02-20'), hol('2027-02-05'), hol('2027-02-13'), hol('2027-02-14'), hol('2027-02-15')];
+    const want = ['除夕', '春节', '立春', '元宵节', '休', '休', '班', ''];
+    if (res.join() !== want.join()) throw new Error(`应该是 ${want}，实际 ${res}`);
+    if (!document.getElementById('list').textContent.includes('农历正月初一')) throw new Error('下面没写农历');
+    state.calMonth = null; state.calSel = null;
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await sleep(400);
+    return res.join(' ');
+  });
+  await step('设置分页：一次只显示一页', async () => {
+    document.querySelector('#side .nav[data-view="settings"]').click();
+    await waitFor(() => document.querySelector('.set-tabs'));
+    const visible = () => [...document.querySelectorAll('.settings section')].filter((x) => !x.hidden).length;
+    const all = document.querySelectorAll('.settings section').length;
+    const first = visible();
+    document.querySelector('[data-set-tab="plan"]').click();
+    await sleep(100);
+    const mon = document.getElementById('s-plan-mon');
+    if (!mon || !mon.offsetParent) throw new Error('点了「周计划」看不到周一提醒开关');
+    if (document.getElementById('s-key').offsetParent) throw new Error('「周计划」页里还显示着 AI 设置');
+    document.querySelector('[data-set-tab="ai"]').click();
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await sleep(400);
+    if (first >= all) throw new Error('所有设置还是排在一页');
+    return `${all} 块分成 ${document.querySelectorAll('.set-tabs button').length || 7} 页`;
+  });
+  await step('周计划历史：列出以前每一周，点一下跳过去', async () => {
+    const old = ymd(new Date(Date.now() - 21 * 86400e3));
+    const oldIds = await invoke('plan_add', { week: old, section: (await invoke('get_settings')).plan_sections[0], texts: ['三周前 HX-OLD'], after: null });
+    document.querySelector('#side .nav[data-view="plan"]').click();
+    await waitFor(() => document.querySelector('[data-act="plan-hist"]'));
+    document.querySelector('[data-act="plan-hist"]').click();
+    const rows = await waitFor(() => document.querySelectorAll('.ph-row').length >= 2 && document.querySelectorAll('.ph-row'));
+    if (!rows) throw new Error('历史里周数不够：' + document.querySelectorAll('.ph-row').length);
+    const target = [...document.querySelectorAll('.ph-row')].find((r) => r.textContent.includes('HX-OLD'));
+    if (!target) throw new Error('历史里没有三周前那一周');
+    target.click();
+    await waitFor(() => state.planData && state.planData.week === target.dataset.week && document.getElementById('list').textContent.includes('HX-OLD'));
+    if (!document.getElementById('list').textContent.includes('HX-OLD')) throw new Error('没跳到那一周');
+    await invoke('plan_delete', { id: oldIds[0] });
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await sleep(400);
+    return rows.length + ' 周';
+  });
   await step('list rendered', async () => {
     const n = document.querySelectorAll('#list .item').length;
     if (!n) throw new Error('列表没显示');

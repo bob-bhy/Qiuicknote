@@ -311,3 +311,6 @@ listen('widget-selftest', async (e) => {
   }
   emit('widget-selftest-result', out);
 });
+
+// 不弹浏览器的右键菜单（输入框里保留剪切、复制、粘贴）
+document.addEventListener('contextmenu', (e) => { if (!(e.target.closest && e.target.closest('input, textarea'))) e.preventDefault(); });

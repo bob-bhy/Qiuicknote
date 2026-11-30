@@ -6,6 +6,7 @@ mod clip;
 mod db;
 mod detail;
 mod export;
+mod holidays;
 mod insight;
 mod plan;
 mod repeat;
@@ -1768,6 +1769,19 @@ fn list_items(st: State<AppState>, view: String, category: Option<String>, query
     db::list(&db, &view, category.as_deref(), query.as_deref(), now()).map_err(es)
 }
 
+/// 日历上的法定节假日、调休上班日（JSON 文本）
+#[tauri::command]
+fn holidays(st: State<AppState>) -> String {
+    holidays::load(&st.data_dir)
+}
+
+/// 本周计划的历史：有内容的每一周，完成了几行、一共几行，新的在前
+#[tauri::command]
+fn plan_history(st: State<AppState>) -> R<Vec<plan::WeekSum>> {
+    let db = st.db.lock().unwrap();
+    plan::history(&db).map_err(es)
+}
+
 #[tauri::command]
 fn counts(st: State<AppState>) -> R<db::Counts> {
     let db = st.db.lock().unwrap();
@@ -2771,6 +2785,20 @@ pub fn run() {
                     }
                 });
             }
+            // 节假日安排：启动 1 分钟后、之后每天到 GitHub 取一次最新的
+            if selftest_path().is_none() {
+                let h = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio_sleep(60).await;
+                    loop {
+                        let dir = h.state::<AppState>().data_dir.clone();
+                        if let Ok(true) = holidays::refresh(&dir).await {
+                            let _ = h.emit("holidays-changed", ());
+                        }
+                        tokio_sleep(24 * 3600).await;
+                    }
+                });
+            }
             if !std::env::args().any(|a| a == "--hidden") {
                 show_main(&handle);
             }
@@ -2897,6 +2925,8 @@ pub fn run() {
             preview_item,
             stats,
             plan_week,
+            plan_history,
+            holidays,
             plan_add,
             plan_edit,
             plan_toggle,
