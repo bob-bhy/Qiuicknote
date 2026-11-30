@@ -979,6 +979,11 @@ function renderSettings() {
       <div class="row"><label>主窗口里</label><div class="keys"><span><span class="kbd">/</span> 或 <span class="kbd">${IS_MAC ? '⌘' : 'Ctrl'} N</span> 记一条</span><span><span class="kbd">${IS_MAC ? '⌘' : 'Ctrl'} F</span> 搜索</span><span><span class="kbd">Esc</span> 取消</span></div></div>
       <div class="row"><label>列表里</label><div class="keys"><span><span class="kbd">↑</span> <span class="kbd">↓</span> 选一条</span><span><span class="kbd">空格</span> 完成</span><span><span class="kbd">T</span> 推到明天</span><span><span class="kbd">E</span> 改时间</span><span><span class="kbd">D</span> 详情</span><span><span class="kbd">P</span> 置顶</span></div></div>
       <div class="row"><label>拖一拖</label><div class="keys"><span>把待办拖到左边的「今天」「接下来」「稍后处理」、某个分类或日历上的一天，就改到那里</span><span>周计划的一行可以上下拖着排顺序</span></div></div>
+      <div class="row top"><label>桌面小窗</label><div class="checks">
+        <label class="switch-row"><input id="s-widget" type="checkbox" ${state.settings.widget_on ? 'checked' : ''} />在桌面角落显示今天的待办，可以直接打勾、直接在小窗里记一条</label>
+        <label class="switch-row"><input id="s-widget-top" type="checkbox" ${state.settings.widget_top ? 'checked' : ''} />钉在最前面，不被别的窗口挡住</label>
+        <div class="help" style="margin:0">小窗拖顶上那一条就能挪位置，拉边缘改大小，下次打开还在原处。${IS_MAC ? '菜单栏' : '托盘'}图标的菜单里也能打开、收起。</div>
+      </div></div>
       <div class="row"><label>开机启动</label><div><label class="switch-row"><input id="s-auto" type="checkbox" ${draft.autostart ? 'checked' : ''} />开机后自动在后台运行，提醒不会漏</label><div id="s-auto-state" class="help"></div></div></div>
       <div class="row top"><label>关掉窗口</label><div class="help" style="margin:0">关掉主窗口不会退出，随手记留在${IS_MAC ? '屏幕顶上的菜单栏' : '任务栏右下角的托盘'}里继续提醒。要彻底退出，在图标上${IS_MAC ? '点一下' : '右键'} →「退出」。${IS_MAC ? '' : '<br>看不到图标的话，点任务栏右下角的 ^，把随手记的图标拖到任务栏上，以后一眼就能看到有几件过期。'}</div></div>
     </section>
@@ -1237,6 +1242,8 @@ listEl.addEventListener('change', (e) => {
   if (t.id === 's-provider') { readDraft(); draftProvider = draft.provider; renderSettings(); }
   else if (t.id === 's-model-pick' && t.value) { $('s-model').value = t.value; }
   else if (t.name === 's-notime') { readDraft(); renderSettings(); }
+  else if (t.id === 's-widget') invoke('widget_set', { on: t.checked, top: null });
+  else if (t.id === 's-widget-top') invoke('widget_set', { on: null, top: t.checked });
   else if (t.classList.contains('s-cat')) {
     const v = t.value.trim();
     if (v && v !== t.dataset.old) catChanged(invoke('rename_category', { old: t.dataset.old, new: v }));
@@ -1451,6 +1458,13 @@ async function init() {
   await listen('update-available', (e) => { state.update = e.payload; refresh(); });
   // 提醒弹窗上点了「打开周计划」
   await listen('open-view', (e) => go(e.payload));
+  // 桌面小窗里点了一条：跳到这一条
+  await listen('reveal-item', async (e) => {
+    const id = e.payload;
+    const all = [...(await invoke('list_items', { view: 'all', category: null, query: null })), ...(await invoke('list_items', { view: 'done', category: null, query: null }))];
+    const it = all.find((i) => i.id === id);
+    if (it) revealItem(it);
+  });
   // 托盘菜单里改了开机启动、恢复了备份：设置跟着变
   await listen('settings-changed', async () => {
     state.settings = await invoke('get_settings');
@@ -1459,6 +1473,8 @@ async function init() {
       draft.backup_dir = state.settings.backup_dir;
       const a = $('s-auto');
       if (a) a.checked = state.settings.autostart;
+      const w = $('s-widget');
+      if (w) { w.checked = state.settings.widget_on; $('s-widget-top').checked = state.settings.widget_top; }
       fillAutostart();
     }
   });

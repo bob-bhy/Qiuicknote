@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>随手记 · 今天</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="widget">
+  <div id="wg">
+    <div class="wg-head" data-tauri-drag-region>
+      <span class="wg-title" data-tauri-drag-region id="wg-title">今天</span>
+      <span class="sp" data-tauri-drag-region></span>
+      <button class="icon-btn xs" id="wg-pin" title="钉在最前面"></button>
+      <button class="icon-btn xs" id="wg-open" title="打开随手记"></button>
+      <button class="icon-btn xs" id="wg-close" title="收起小窗（托盘菜单里「桌面小窗」可以再打开）"></button>
+    </div>
+    <div class="wg-add">
+      <input id="wg-inp" autocomplete="off" spellcheck="false" placeholder="记一条，回车保存" />
+      <div id="wg-pv" class="wg-pv"></div>
+    </div>
+    <div id="wg-list" class="wg-list"></div>
+    <div id="wg-foot" class="wg-foot"></div>
+  </div>
+  <script src="util.js"></script>
+  <script src="widget.js"></script>
+</body>
+</html>

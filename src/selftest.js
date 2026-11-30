@@ -679,6 +679,27 @@
     await invoke('delete_item', { id: it.id });
     return order;
   });
+  await step('桌面小窗：打开、在小窗里记一条、打勾、收起', async () => {
+    const { listen, emit } = window.__TAURI__.event;
+    await invoke('widget_set', { on: true, top: true });
+    await sleep(600);
+    if (!(await invoke('window_visible', { label: 'widget' }))) throw new Error('小窗没显示出来');
+    if (!(await invoke('get_settings')).widget_top) throw new Error('钉在最前面没存上');
+    let un;
+    const res = await new Promise((resolve, reject) => {
+      listen('widget-selftest-result', (e) => resolve(e.payload)).then((f) => { un = f; });
+      setTimeout(() => reject(new Error('小窗 8 秒内没回话')), 8000);
+      setTimeout(() => emit('widget-selftest', { raw: '今天 23:57 WG-DESK 小窗记的', find: 'WG-DESK' }), 300);
+    }).finally(() => un && un());
+    if (!res.ok) throw new Error(res.log.join(' | '));
+    const done = (await items('done')).find((i) => i.id === res.id);
+    if (!done) throw new Error('小窗里打勾了，但没有记成完成');
+    await invoke('widget_set', { on: false, top: false });
+    await sleep(400);
+    if (await invoke('window_visible', { label: 'widget' })) throw new Error('收起以后还显示着');
+    await invoke('delete_item', { id: res.id });
+    return res.log.join(' · ');
+  });
   await step('list rendered', async () => {
     const n = document.querySelectorAll('#list .item').length;
     if (!n) throw new Error('列表没显示');
