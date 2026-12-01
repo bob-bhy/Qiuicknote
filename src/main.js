@@ -334,7 +334,7 @@ function row(it, timeOnly = false) {
   meta += detailChips(it);
   const title = state.titleEdit === it.id
     ? `<input class="title-input" value="${esc(it.title)}" maxlength="200" />`
-    : `<span class="title" data-act="title" title="点击修改标题">${esc(it.title)}</span>${it.pinned && !it.done ? `<span class="pin-mark" title="已置顶">${icon('pin')}</span>` : ''}${!it.done && isFocusItem(it.id) ? `<span class="focus-mark" title="今日聚焦：先做这件">${icon('target')}</span>` : ''}`;
+    : `<span class="title" data-act="title" title="点击或双击这一行修改标题">${esc(it.title)}</span>${it.pinned && !it.done ? `<span class="pin-mark" title="已置顶">${icon('pin')}</span>` : ''}${!it.done && isFocusItem(it.id) ? `<span class="focus-mark" title="今日聚焦：先做这件">${icon('target')}</span>` : ''}`;
   const del = state.confirmDel === it.id
     ? '<button class="mini danger" data-act="del">确认删除</button>'
     : actBtn('del', 'trash', '删除', 'danger');
@@ -730,6 +730,18 @@ listEl.addEventListener('keydown', (e) => {
 });
 listEl.addEventListener('focusout', (e) => {
   if (e.target.classList.contains('title-input')) commitTitle(e.target, false);
+});
+// 双击这一行任何空白处都能改标题（勾、按钮、输入框、展开的备注和改时间里面不算）
+listEl.addEventListener('dblclick', async (e) => {
+  if (e.target.closest('button, input, textarea, select, a, label, .edit, .detail, .acts, .found, [contenteditable]')) return;
+  const el = e.target.closest('.item[data-id]');
+  if (!el || el.classList.contains('completing') || !el.closest('#list')) return;
+  const id = Number(el.dataset.id);
+  if (state.titleEdit === id) return;
+  window.getSelection().removeAllRanges();
+  state.titleEdit = id;
+  state.editing = null;
+  await renderList();
 });
 
 // ---------- 快速记录 ----------

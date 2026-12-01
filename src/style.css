@@ -974,6 +974,22 @@ body.widget #wg { height: 100vh; display: flex; flex-direction: column; color: v
 .wg-it.completing { pointer-events: none; }
 .wg-it.reopening { opacity: .5; pointer-events: none; transition: opacity .2s; }
 .wg-it.flip-in { animation: flipIn .55s cubic-bezier(.2,.8,.25,1.15) both; transform-origin: 50% 0; }
+/* 小窗里直接改：悬停露出小按钮（顶替时间那一格），双击整行改标题 */
+.wg-it { user-select: none; -webkit-user-select: none; }
+.wg-t { cursor: text; }
+.wg-acts { display: none; gap: 2px; margin: -2px -2px -2px 0; flex-shrink: 0; }
+.wg-acts .icon-btn.xs { width: 20px; height: 20px; }
+.wg-acts .icon-btn.xs .ic { width: 13px; height: 13px; }
+.wg-it:hover .wg-acts { display: inline-flex; }
+.wg-it:hover .wg-w { display: none; }
+.wg-ed { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.wg-ti, .wg-qt .mini { background: var(--wg-input, var(--panel)); color: var(--text); }
+.wg-ti { width: 100%; font-size: inherit; line-height: 19px; height: 24px; padding: 0 5px; margin: -3px 0 0 -5px; border-radius: 5px; user-select: text; -webkit-user-select: text; }
+.wg-qt { display: flex; flex-wrap: wrap; gap: 4px; }
+.wg-qt .mini { height: 21px; padding: 0 7px; font-size: 11.5px; }
+.wg-tip { font-size: 11px; color: var(--muted); }
+.wg-it.editing { background: var(--hover); }
+.wg-it.editing.done .wg-ti { text-decoration: none; }
 .wg-sec { font-size: 11.5px; color: var(--muted); padding: 10px 6px 3px; display: flex; gap: 5px; }
 .wg-sec .muted { opacity: .75; color: var(--muted); }
 .wg-sec + .wg-it { border-top: 0; }
