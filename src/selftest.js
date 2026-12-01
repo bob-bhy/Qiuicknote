@@ -850,6 +850,9 @@
     window.removeEventListener('blur', closeCtx);
     window.removeEventListener('resize', closeCtx);
     document.removeEventListener('scroll', closeCtx, true);
+    // CI 机器上真实鼠标停在哪里不确定，菜单弹到鼠标下面时会触发悬停、打开别的子菜单；这一步只认测试自己发的事件
+    const noHover = (e) => { if (e.isTrusted) e.stopPropagation(); };
+    document.addEventListener('mouseover', noHover, true);
     try {
     const it = await invoke('add_item', { raw: '右键测试 RC-01', onDate: null });
     document.querySelector('#side .nav[data-view="later"]').click();
@@ -901,6 +904,7 @@
       window.addEventListener('blur', closeCtx);
       window.addEventListener('resize', closeCtx);
       document.addEventListener('scroll', closeCtx, true);
+      document.removeEventListener('mouseover', noHover, true);
     }
   });
   await step('日历：农历、节气、节假日（休 / 班）', async () => {
