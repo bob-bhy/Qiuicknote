@@ -597,7 +597,8 @@ fn tick(app: &AppHandle) {
     // 有 AI 的话，隔一阵在后台重新判断优先级、给待安排排日子（有新的、改过的待办时）
     kick_advise(app);
     // 每天到点（默认 10:00）以后第一次检查时生成今日简报和洞察，有事要说就弹出来（过了 5 个小时才开机就不弹了）
-    if brief_on && t.time() >= brief_at && t.time() < brief_at + chrono::Duration::hours(5) {
+    // 自检时不按时间弹（弹窗会抢焦点、在后台重写简报，打乱正在点的界面），简报由自检自己调用
+    if brief_on && selftest_path().is_none() && t.time() >= brief_at && t.time() < brief_at + chrono::Duration::hours(5) {
         let key = format!("brief-state:{}", t.date());
         let fresh = {
             let db = st.db.lock().unwrap();
