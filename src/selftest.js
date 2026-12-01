@@ -846,15 +846,21 @@
     return 'next7=' + c.next7;
   });
   await step('右键菜单：改时间、设分类、删除', async () => {
-    // CI 上过了早上 9 点，简报等提醒窗口会弹出来抢焦点，主窗口失焦就会关掉菜单；这一步里先不因失焦关菜单
+    // CI 上过了早上 9 点，简报等提醒窗口会弹出来抢焦点、列表会滚动，菜单就被关掉；这一步里先不因失焦、滚动、改大小关菜单
     window.removeEventListener('blur', closeCtx);
+    window.removeEventListener('resize', closeCtx);
+    document.removeEventListener('scroll', closeCtx, true);
     try {
     const it = await invoke('add_item', { raw: '右键测试 RC-01', onDate: null });
     document.querySelector('#side .nav[data-view="later"]').click();
     const rowOf = () => document.querySelector(`#list .item[data-id="${it.id}"]`);
     await waitFor(rowOf);
     const rc = (el) => { const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 40, clientY: r.top + 10 })); };
-    const menuBtn = (label, root = document) => [...root.querySelectorAll('.ctx-menu .ctx-it')].find((b) => b.textContent.includes(label));
+    const menuBtn = (label, root = document) => {
+      const b = root && [...root.querySelectorAll('.ctx-menu .ctx-it')].find((x) => x.textContent.includes(label));
+      if (!b) throw new Error(`菜单里没找到「${label}」，现在的菜单：` + [...document.querySelectorAll('.ctx-menu')].map((m) => m.textContent).join(' / '));
+      return b;
+    };
     rc(rowOf().querySelector('.title'));
     if (!document.querySelector('.ctx-menu')) throw new Error('右键没有弹出菜单');
     // 改时间 → 明天 9:00
@@ -893,6 +899,8 @@
     return got.due_at + ' · ' + cat;
     } finally {
       window.addEventListener('blur', closeCtx);
+      window.addEventListener('resize', closeCtx);
+      document.addEventListener('scroll', closeCtx, true);
     }
   });
   await step('日历：农历、节气、节假日（休 / 班）', async () => {
