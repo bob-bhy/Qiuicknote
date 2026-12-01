@@ -30,6 +30,10 @@ pub struct Item {
     pub sub_done: i64,
     pub sub_total: i64,
     pub attach_count: i64,
+    /// 优先级 high / mid / low（只给没做完的标），理由，来源 user / ai / rule
+    pub prio: String,
+    pub prio_why: String,
+    pub prio_src: String,
 }
 
 const SCHEMA: &str = "
@@ -115,6 +119,13 @@ pub(crate) fn init(conn: &Connection) -> rusqlite::Result<()> {
         }
         conn.execute_batch("PRAGMA user_version = 5;")?;
     }
+    if version < 6 {
+        // 0.18.0：用户自己设的优先级（high / mid / low，空的是让 AI / 规则判断）
+        if conn.prepare("SELECT prio FROM items LIMIT 0").is_err() {
+            conn.execute_batch("ALTER TABLE items ADD COLUMN prio TEXT NOT NULL DEFAULT '';")?;
+        }
+        conn.execute_batch("PRAGMA user_version = 6;")?;
+    }
     Ok(())
 }
 
@@ -144,6 +155,9 @@ fn from_row(r: &Row) -> rusqlite::Result<Item> {
         sub_done: 0,
         sub_total: 0,
         attach_count: 0,
+        prio: String::new(),
+        prio_why: String::new(),
+        prio_src: String::new(),
     })
 }
 
@@ -177,6 +191,15 @@ fn fill_counts(conn: &Connection, items: &mut [Item]) -> rusqlite::Result<()> {
     for it in items.iter_mut() {
         if let Some(&(d, t, a)) = m.get(&it.id) {
             (it.sub_done, it.sub_total, it.attach_count) = (d, t, a);
+        }
+    }
+    // 没做完的标上优先级
+    if items.iter().any(|i| !i.done) {
+        let p = crate::advise::prio_map(conn, crate::now_local())?;
+        for it in items.iter_mut().filter(|i| !i.done) {
+            if let Some(x) = p.get(&it.id) {
+                (it.prio, it.prio_why, it.prio_src) = (x.level.clone(), x.why.clone(), x.src.clone());
+            }
         }
     }
     Ok(())

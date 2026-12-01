@@ -163,6 +163,7 @@ function itemMenu(it, rowEl) {
         { label: '未分类', icon: 'layers', on: !it.category, fn: () => invoke('move_item', { id, to: 'cat:' }) },
       ],
     },
+    prioMenu(it),
     { sep: true },
     { label: '改标题', icon: 'edit', fn: async () => {
       const t = rowEl && rowEl.closest('#list .box') ? rowEl.querySelector('[data-act="title"]') : null;

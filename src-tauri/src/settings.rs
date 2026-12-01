@@ -33,8 +33,14 @@ pub struct Settings {
     pub plan_monday: bool,
     /// 周五 17:00 提醒回顾这一周
     pub plan_friday: bool,
-    /// 每天早上 9:00 弹出今日简报
+    /// 每天早上弹出今日简报和 AI 洞察
     pub brief_on: bool,
+    /// 几点弹，「10:00」
+    pub brief_time: String,
+    /// 列表上标优先级（高 / 中 / 低）
+    pub prio_on: bool,
+    /// 一天排了超过几件就提醒挪一些（0 是不提醒）
+    pub overload_max: i64,
     /// 客户超过几天没动静就提醒跟进
     pub stale_days: i64,
     /// 备份放在哪个文件夹；空的是数据目录下的 backups
@@ -123,6 +129,9 @@ impl Default for Settings {
             plan_monday: true,
             plan_friday: true,
             brief_on: true,
+            brief_time: "10:00".into(),
+            prio_on: true,
+            overload_max: 8,
             stale_days: 7,
             backup_dir: String::new(),
             close_hint_done: false,
@@ -169,6 +178,12 @@ pub fn load(path: &Path) -> Settings {
         s.hotkey = Settings::default().hotkey;
     }
     s.wrapup_time = crate::wrapup::parse_time(&s.wrapup_time).format("%H:%M").to_string();
+    s.brief_time = chrono::NaiveTime::parse_from_str(s.brief_time.trim(), "%H:%M")
+        .map(|t| t.format("%H:%M").to_string())
+        .unwrap_or_else(|_| "10:00".into());
+    if !(0..=50).contains(&s.overload_max) {
+        s.overload_max = 8;
+    }
     if !["system", "light", "dark"].contains(&s.theme.as_str()) {
         s.theme = "system".into();
     }
