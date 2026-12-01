@@ -961,6 +961,82 @@
     await sleep(400);
     return rows.length + ' 周';
   });
+  await step('AI 洞察：标优先级、右键改优先级', async () => {
+    const it = await invoke('add_item', { raw: '今天 23:30 前给 PX-QA 报价', onDate: null });
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await sleep(900);
+    const rowOf = () => document.querySelector(`#list .item[data-id="${it.id}"]`);
+    if (!rowOf()) throw new Error('今天页没有这一条');
+    const b = rowOf().querySelector('.prio');
+    if (!b || !b.classList.contains('p-high')) throw new Error('今天截止的报价没有标「高」：' + (b ? b.className : '没有标'));
+    const menu = itemMenu((await items('today')).find((i) => i.id === it.id), rowOf());
+    const pm = menu.find((e) => e.label && e.label.startsWith('优先级'));
+    if (!pm || !pm.sub) throw new Error('右键菜单里没有「优先级」');
+    await pm.sub.find((e) => e.label === '优先级低').fn();
+    await sleep(700);
+    const b2 = rowOf() && rowOf().querySelector('.prio');
+    if (!b2 || !b2.classList.contains('p-low') || !b2.classList.contains('mine')) throw new Error('改成低以后没变：' + (b2 ? b2.className : '没有标'));
+    await invoke('set_prio', { id: it.id, level: '' });
+    await sleep(500);
+    if (!rowOf().querySelector('.prio.p-high')) throw new Error('交给自动判断以后没回到高');
+    await invoke('delete_item', { id: it.id });
+    return b.title.slice(0, 40);
+  });
+  await step('AI 洞察：哪天排太满 → 照建议挪', async () => {
+    const base = await invoke('get_settings');
+    const ids = [];
+    try {
+      await invoke('save_settings', { s: { ...base, overload_max: 2 } });
+      for (const t of ['10:00', '11:00', '15:00', '16:00']) ids.push((await invoke('add_item', { raw: `后天 ${t} 整理 OV${t.slice(0, 2)} 的资料`, onDate: null })).id);
+      const day = (await items('next7')).find((i) => i.id === ids[0]).due_at.slice(0, 10);
+      document.querySelector('#side .nav[data-view="next7"]').click();
+      let card = null;
+      for (let i = 0; i < 10 && !card; i++) { await sleep(300); card = document.querySelector(`#list .adv.over[data-day="${day}"]`); }
+      if (!card) throw new Error('排了 4 件（上限 2 件）没有超载提醒');
+      const n = card.querySelectorAll('.ov-row').length;
+      if (n < 2) throw new Error('建议挪的件数不对：' + n);
+      if (!document.querySelector(`#list .day7.over7[data-date="${day}"]`)) throw new Error('未来7天里那天没标「排得有点满」');
+      const onDay = async () => (await items('next7')).filter((i) => i.due_at.slice(0, 10) === day).length;
+      const before = await onDay();
+      card.querySelector('[data-act="ov-apply"]').click();
+      await sleep(900);
+      const moved = before - (await onDay());
+      if (moved !== n) throw new Error(`建议挪 ${n} 件，挪走了 ${moved} 件`);
+      if ((await invoke('advise_get')).overloads.some((o) => o.day === day && o.moves.length)) throw new Error('挪完了提醒还在');
+      return `${day} 挪走 ${moved} 件`;
+    } finally {
+      await invoke('save_settings', { s: { ...(await invoke('get_settings')), overload_max: base.overload_max } });
+      for (const id of ids) await invoke('delete_item', { id });
+    }
+  });
+  await step('AI 洞察：待安排建议放哪天 → 接受', async () => {
+    const it = await invoke('add_item', { raw: '给 KX-PL 发样品单', onDate: null });
+    // 前面的步骤可能在待安排里留了很多条：设成高，排在建议的最前面
+    await invoke('set_prio', { id: it.id, level: 'high' });
+    state.suggMore = true;
+    document.querySelector('#side .nav[data-view="later"]').click();
+    let row = null;
+    for (let i = 0; i < 10 && !row; i++) { await sleep(300); row = document.querySelector(`#list .sg-row[data-id="${it.id}"]`); }
+    if (!row) throw new Error('待安排里没有给这条建议日子');
+    const label = row.querySelector('.sg-d').textContent;
+    row.querySelector('[data-act="sg-accept"]').click();
+    await sleep(1000);
+    if ((await items('later')).some((i) => i.id === it.id)) throw new Error('接受以后还在待安排里');
+    const got = (await items('all')).find((i) => i.id === it.id);
+    if (!got || !got.due_at) throw new Error('接受以后没有时间');
+    await invoke('delete_item', { id: it.id });
+    return `${label} → ${got.due_at}`;
+  });
+  await step('AI 洞察：回顾页的本周洞察', async () => {
+    document.querySelector('#side [data-view="review"]').click();
+    let card = null;
+    for (let i = 0; i < 10 && !card; i++) { await sleep(300); card = document.querySelector('#list .adv-week'); }
+    if (!card) throw new Error('回顾页没有本周洞察');
+    const a = await invoke('advise_get');
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await sleep(400);
+    return card.querySelectorAll('.wk-f').length + ' 条 · 超载 ' + a.overloads.length + ' · 建议 ' + a.sugg.length;
+  });
   await step('list rendered', async () => {
     const n = document.querySelectorAll('#list .item').length;
     if (!n) throw new Error('列表没显示');

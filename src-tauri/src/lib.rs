@@ -1,3 +1,4 @@
+mod advise;
 mod ai;
 mod ask;
 mod assist;
@@ -67,6 +68,10 @@ fn es<E: std::fmt::Display>(e: E) -> String {
 
 fn now() -> NaiveDateTime {
     Local::now().naive_local().with_nanosecond(0).unwrap()
+}
+
+pub(crate) fn now_local() -> NaiveDateTime {
+    now()
 }
 
 async fn tokio_sleep(secs: u64) {
@@ -554,9 +559,15 @@ async fn run_ai(app: AppHandle, id: i64) {
 fn tick(app: &AppHandle) {
     let st = app.state::<AppState>();
     let t = now();
-    let (mon, fri, brief_on, wrap) = {
+    let (mon, fri, brief_on, wrap, brief_at) = {
         let s = st.settings.lock().unwrap();
-        (s.plan_monday, s.plan_friday, s.brief_on, (s.wrapup_on, wrapup::parse_time(&s.wrapup_time), s.wrapup_weekend))
+        (
+            s.plan_monday,
+            s.plan_friday,
+            s.brief_on,
+            (s.wrapup_on, wrapup::parse_time(&s.wrapup_time), s.wrapup_weekend),
+            chrono::NaiveTime::parse_from_str(&s.brief_time, "%H:%M").unwrap_or(chrono::NaiveTime::from_hms_opt(10, 0, 0).unwrap()),
+        )
     };
     run_daily_backup(app, t);
     save_widget_rect(app);
@@ -583,8 +594,11 @@ fn tick(app: &AppHandle) {
     for id in retry {
         spawn_ai(app, id);
     }
-    // 每天 9:00 以后第一次检查时生成今日简报，有事要说就弹出来（下午 2 点以后开机就不弹了）
-    if brief_on && (9..14).contains(&t.hour()) {
+    // 有 AI 的话，隔一阵在后台重新判断优先级、给待安排排日子（有新的、改过的待办时）
+    kick_advise(app);
+    // 每天到点（默认 10:00）以后第一次检查时生成今日简报和洞察，有事要说就弹出来（过了 5 个小时才开机就不弹了）
+    // 自检时不按时间弹（弹窗会抢焦点、在后台重写简报，打乱正在点的界面），简报由自检自己调用
+    if brief_on && selftest_path().is_none() && t.time() >= brief_at && t.time() < brief_at + chrono::Duration::hours(5) {
         let key = format!("brief-state:{}", t.date());
         let fresh = {
             let db = st.db.lock().unwrap();
@@ -604,7 +618,19 @@ fn tick(app: &AppHandle) {
                     }
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
+                // 先让 AI 判断好优先级、排好日子、写好每周洞察，弹出来的才是新的
+                let monday = now().weekday() == chrono::Weekday::Mon;
+                prio_ai(&app, false).await;
+                sugg_ai(&app, false).await;
+                if monday {
+                    week_ai(&app, false).await;
+                }
                 let (worth, _) = make_brief(&app).await;
+                let worth = worth || {
+                    let st = app.state::<AppState>();
+                    let a = advise_alert(&st);
+                    a.overload.is_some() || a.sugg > 0 || !a.high.is_empty() || (monday && !a.week.is_empty())
+                };
                 {
                     let st = app.state::<AppState>();
                     let db = st.db.lock().unwrap();
@@ -1196,6 +1222,56 @@ struct BriefAlert {
     text: String,
     /// 今日聚焦：最该先做的一件和理由
     focus: Option<(String, String)>,
+    #[serde(flatten)]
+    advise: AdviseAlert,
+}
+
+/// 早上弹窗里的洞察部分
+#[derive(Serialize, Default)]
+struct AdviseAlert {
+    /// 今天要做的（含过期、置顶）里优先级高的：(id, 标题, 理由)，最多 3 条
+    high: Vec<(i64, String, String)>,
+    /// 一共几条高的
+    high_n: usize,
+    /// 第一个排太满的日子
+    overload: Option<advise::Overload>,
+    /// 待安排里有几条有建议的日子
+    sugg: usize,
+    /// 每周洞察（周一才有）
+    week: Vec<String>,
+}
+
+fn advise_alert(st: &AppState) -> AdviseAlert {
+    let t = now();
+    let (prio_on, max) = {
+        let s = st.settings.lock().unwrap();
+        (s.prio_on, s.overload_max)
+    };
+    let days = days_of(st);
+    let db = st.db.lock().unwrap();
+    let mut a = AdviseAlert::default();
+    if prio_on {
+        if let (Ok(rows), Ok(pm)) = (advise::open_items(&db), advise::prio_map(&db, t)) {
+            let mut hi: Vec<&advise::Open> = rows
+                .iter()
+                .filter(|i| pm.get(&i.id).map(|p| p.level == "high").unwrap_or(false))
+                .filter(|i| i.pinned || (i.kind != "none" && i.due.map(|d| d.date() <= t.date()).unwrap_or(false)))
+                .collect();
+            hi.sort_by_key(|i| i.due);
+            a.high_n = hi.len();
+            a.high = hi.iter().take(3).map(|i| (i.id, i.title.clone(), pm[&i.id].why.clone())).collect();
+        }
+    }
+    a.overload = advise::overloads(&db, t, max, &days).ok().and_then(|o| o.into_iter().find(|x| !x.moves.is_empty()));
+    a.sugg = advise::suggestions(&db, t, max, &days).map(|v| v.len()).unwrap_or(0);
+    if t.weekday() == chrono::Weekday::Mon {
+        a.week = match advise::load_week(&db, t).filter(|w| !w.lines.is_empty()) {
+            Some(w) => w.lines,
+            None => advise::week_facts(&db, t).unwrap_or_default().into_iter().map(|l| l.text).collect(),
+        };
+        a.week.truncate(4);
+    }
+    a
 }
 
 /// 提醒窗口里要显示的简报（9:00 弹出、还没点过的）
@@ -1216,12 +1292,29 @@ fn brief_alert(st: State<AppState>) -> R<Option<BriefAlert>> {
         None => assist::local_text(&assist::facts(&db, t, stale).map_err(es)?, t),
     };
     let focus = insight::load(&db, t.date()).filter(|f| !f.key.is_empty()).map(|f| (f.title, f.why));
-    Ok(Some(BriefAlert { text, focus }))
+    drop(db);
+    Ok(Some(BriefAlert { text, focus, advise: advise_alert(&st) }))
 }
 
-/// 提醒窗口里简报上的按钮：open 打开「今天」；ok 知道了
+/// 提醒窗口里简报上的按钮：open 打开「今天」；ok 知道了；view:later / view:next7 / view:review 打开那一页；
+/// overload:YYYY-MM-DD 照建议把那天的挪走（简报不关）
 #[tauri::command]
 fn brief_act(app: AppHandle, st: State<AppState>, act: String) -> R<()> {
+    if let Some(day) = act.strip_prefix("overload:") {
+        overload_apply(&st, day)?;
+        emit_changed(&app);
+        return Ok(());
+    }
+    if let Some(v) = act.strip_prefix("view:") {
+        {
+            let db = st.db.lock().unwrap();
+            assist::kv_set(&db, &format!("brief-state:{}", now().date()), "done").map_err(es)?;
+        }
+        show_main(&app);
+        let _ = app.emit("open-view", v);
+        emit_changed(&app);
+        return Ok(());
+    }
     {
         let db = st.db.lock().unwrap();
         assist::kv_set(&db, &format!("brief-state:{}", now().date()), "done").map_err(es)?;
@@ -1274,6 +1367,315 @@ fn nudge_act(app: AppHandle, st: State<AppState>, key: String, act: String) -> R
     }
     emit_changed(&app);
     Ok(new_id)
+}
+
+// ---------- AI 洞察：优先级、超载提醒、待安排的时间建议、每周洞察（0.18.0） ----------
+
+fn days_of(st: &AppState) -> advise::Days {
+    advise::Days::from_json(&holidays::load(&st.data_dir))
+}
+
+static PRIO_MAKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SUGG_MAKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WEEK_MAKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 让 AI 判断优先级。force：不管上次什么时候判断过。返回有没有更新
+async fn prio_ai(app: &AppHandle, force: bool) -> bool {
+    use std::sync::atomic::Ordering;
+    let st = app.state::<AppState>();
+    let cfgs = ai_cfgs(&st.settings.lock().unwrap());
+    if cfgs.is_empty() || PRIO_MAKING.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let t = now();
+    let rows = {
+        let db = st.db.lock().unwrap();
+        if force || advise::prio_ai_due(&db, t).unwrap_or(false) {
+            let r = advise::prio_batch(&db, t).unwrap_or_default();
+            let _ = advise::touch_prio(&db, t);
+            r
+        } else {
+            Vec::new()
+        }
+    };
+    let mut ok = false;
+    if !rows.is_empty() {
+        let (sys, user) = advise::prio_prompt(&rows, t);
+        match ai::chat_any(&cfgs, &sys, &user, 0.2, 60).await {
+            Ok(text) => {
+                let p = advise::parse_prio(&text, &rows, t);
+                if !p.is_empty() {
+                    let db = st.db.lock().unwrap();
+                    ok = advise::store_prio(&db, p, t).is_ok();
+                } else {
+                    eprintln!("优先级 AI 没有按格式回复");
+                }
+            }
+            Err(e) => eprintln!("优先级 AI 失败：{e}"),
+        }
+    }
+    PRIO_MAKING.store(false, Ordering::SeqCst);
+    ok
+}
+
+/// 让 AI 给待安排的排日子
+async fn sugg_ai(app: &AppHandle, force: bool) -> bool {
+    use std::sync::atomic::Ordering;
+    let st = app.state::<AppState>();
+    let (cfgs, max) = {
+        let s = st.settings.lock().unwrap();
+        (ai_cfgs(&s), s.overload_max)
+    };
+    if cfgs.is_empty() || SUGG_MAKING.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let t = now();
+    let days = days_of(&st);
+    let prep = {
+        let db = st.db.lock().unwrap();
+        if force || advise::sugg_ai_due(&db, t).unwrap_or(false) {
+            advise::sugg_prompt(&db, t, max, &days).ok().filter(|p| !p.2.is_empty())
+        } else {
+            None
+        }
+    };
+    let mut ok = false;
+    if let Some((sys, user, rows)) = prep {
+        let parsed = match ai::chat_any(&cfgs, &sys, &user, 0.3, 60).await {
+            Ok(text) => advise::parse_sugg(&text, &rows, t),
+            Err(e) => {
+                eprintln!("排日子 AI 失败：{e}");
+                None
+            }
+        };
+        let got = parsed.is_some();
+        let db = st.db.lock().unwrap();
+        ok = advise::store_sugg(&db, parsed, &rows, t).is_ok() && got;
+    }
+    SUGG_MAKING.store(false, Ordering::SeqCst);
+    ok
+}
+
+/// 让 AI 写这周的洞察
+async fn week_ai(app: &AppHandle, force: bool) -> bool {
+    use std::sync::atomic::Ordering;
+    let st = app.state::<AppState>();
+    let cfgs = ai_cfgs(&st.settings.lock().unwrap());
+    if cfgs.is_empty() || WEEK_MAKING.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let t = now();
+    let facts = {
+        let db = st.db.lock().unwrap();
+        if force || advise::load_week(&db, t).is_none() {
+            advise::week_facts(&db, t).unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    };
+    let mut ok = false;
+    if !facts.is_empty() {
+        let (sys, user) = advise::week_prompt(&facts, t);
+        let w = match ai::chat_any(&cfgs, &sys, &user, 0.5, 60).await {
+            Ok(text) => advise::parse_week(&text).map(|lines| advise::WeekInsight { week: String::new(), lines, ai: true, at: timeparse::fmt_dt(t) }),
+            Err(e) => {
+                eprintln!("每周洞察 AI 失败：{e}");
+                None
+            }
+        };
+        let db = st.db.lock().unwrap();
+        let w = w.unwrap_or(advise::WeekInsight { at: timeparse::fmt_dt(t), ..Default::default() });
+        ok = w.ai;
+        let _ = advise::save_week(&db, t, &advise::WeekInsight { week: plan::monday(t.date()).to_string(), ..w });
+    }
+    WEEK_MAKING.store(false, Ordering::SeqCst);
+    ok
+}
+
+/// 定时检查时：有该重新判断的就在后台让 AI 做，做好了刷新界面
+fn kick_advise(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    if ai_cfgs(&st.settings.lock().unwrap()).is_empty() {
+        return;
+    }
+    let t = now();
+    let (p, g) = {
+        let db = st.db.lock().unwrap();
+        (advise::prio_ai_due(&db, t).unwrap_or(false), advise::sugg_ai_due(&db, t).unwrap_or(false))
+    };
+    if !p && !g {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let a = p && prio_ai(&app, false).await;
+        let b = g && sugg_ai(&app, false).await;
+        if a || b {
+            emit_changed(&app);
+        }
+    });
+}
+
+/// 右键菜单里设优先级：high / mid / low；空的是交给 AI / 规则判断
+#[tauri::command]
+fn set_prio(app: AppHandle, st: State<AppState>, id: i64, level: String) -> R<()> {
+    let level = if advise::LEVELS.contains(&level.as_str()) { level } else { String::new() };
+    {
+        let db = st.db.lock().unwrap();
+        db.execute("UPDATE items SET prio = ?2 WHERE id = ?1", rusqlite::params![id, level]).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(())
+}
+
+/// 点「AI 重新判断」：马上让 AI 把所有待办的优先级判断一遍
+#[tauri::command]
+async fn prio_refresh(app: AppHandle) -> R<bool> {
+    let ok = prio_ai(&app, true).await;
+    emit_changed(&app);
+    Ok(ok)
+}
+
+#[derive(Serialize)]
+struct AdviseOut {
+    overloads: Vec<advise::Overload>,
+    sugg: Vec<advise::Sugg>,
+    /// AI 正在排日子
+    making: bool,
+}
+
+/// 「今天」「未来7天」上的超载提醒、「待安排」上的时间建议
+#[tauri::command]
+fn advise_get(st: State<AppState>) -> R<AdviseOut> {
+    let t = now();
+    let max = st.settings.lock().unwrap().overload_max;
+    let days = days_of(&st);
+    let db = st.db.lock().unwrap();
+    Ok(AdviseOut {
+        overloads: advise::overloads(&db, t, max, &days).map_err(es)?,
+        sugg: advise::suggestions(&db, t, max, &days).map_err(es)?,
+        making: SUGG_MAKING.load(std::sync::atomic::Ordering::SeqCst),
+    })
+}
+
+/// 照建议把那天的挪走，返回挪了几件
+fn overload_apply(st: &AppState, day: &str) -> R<usize> {
+    let t = now();
+    let max = st.settings.lock().unwrap().overload_max;
+    let days = days_of(st);
+    let db = st.db.lock().unwrap();
+    let o = advise::overloads(&db, t, max, &days).map_err(es)?;
+    let o = o.into_iter().find(|o| o.day == day).ok_or("那天已经不算太满了")?;
+    for m in &o.moves {
+        advise::move_to(&db, m.id, parse_dt(&m.to).ok_or("时间不对")?, t).map_err(es)?;
+    }
+    Ok(o.moves.len())
+}
+
+/// 超载提醒上的按钮：apply 照建议挪；ok 不用（这天件数没再变多就不再提醒）
+#[tauri::command]
+fn overload_act(app: AppHandle, st: State<AppState>, day: String, act: String) -> R<usize> {
+    let n = match act.as_str() {
+        "apply" => overload_apply(&st, &day)?,
+        "ok" => {
+            let t = now();
+            let max = st.settings.lock().unwrap().overload_max;
+            let days = days_of(&st);
+            let db = st.db.lock().unwrap();
+            let count = advise::overloads(&db, t, max, &days).map_err(es)?.into_iter().find(|o| o.day == day).map(|o| o.count).unwrap_or(0);
+            assist::kv_set(&db, &format!("overload-ok:{day}"), &count.to_string()).map_err(es)?;
+            0
+        }
+        _ => return Err("不认识的操作".into()),
+    };
+    emit_changed(&app);
+    Ok(n)
+}
+
+/// 待安排的时间建议：accept 照建议排（ids 是要接受的）；no 不用（两周内不再建议这几条）
+#[tauri::command]
+fn sugg_act(app: AppHandle, st: State<AppState>, ids: Vec<i64>, act: String) -> R<usize> {
+    let t = now();
+    let max = st.settings.lock().unwrap().overload_max;
+    let days = days_of(&st);
+    let n = {
+        let db = st.db.lock().unwrap();
+        match act.as_str() {
+            "accept" => {
+                let list = advise::suggestions(&db, t, max, &days).map_err(es)?;
+                let mut n = 0;
+                for s in list.iter().filter(|s| ids.contains(&s.id)) {
+                    let d = NaiveDate::parse_from_str(&s.date, "%Y-%m-%d").map_err(es)?;
+                    let mut due = d.and_hms_opt(9, 0, 0).unwrap();
+                    if due <= t {
+                        due = timeparse::snooze_hour(t);
+                    }
+                    advise::move_to(&db, s.id, due, t).map_err(es)?;
+                    n += 1;
+                }
+                n
+            }
+            "no" => {
+                for id in &ids {
+                    advise::dismiss(&db, &format!("sugg:{id}"), t + chrono::Duration::days(14)).map_err(es)?;
+                }
+                ids.len()
+            }
+            _ => return Err("不认识的操作".into()),
+        }
+    };
+    emit_changed(&app);
+    Ok(n)
+}
+
+/// 点「AI 重新排」
+#[tauri::command]
+async fn sugg_refresh(app: AppHandle) -> R<bool> {
+    let ok = sugg_ai(&app, true).await;
+    emit_changed(&app);
+    Ok(ok)
+}
+
+#[derive(Serialize)]
+struct WeekOut {
+    /// 本地算出来的规律
+    facts: Vec<advise::ILine>,
+    /// AI 写的（空的是还没写）
+    lines: Vec<String>,
+    at: Option<String>,
+    making: bool,
+}
+
+/// 「回顾」页上的本周洞察。有 AI、这周还没写过就在后台写，写好了刷新
+#[tauri::command]
+fn week_insight(app: AppHandle, st: State<AppState>) -> R<WeekOut> {
+    let t = now();
+    let has_ai = !ai_cfgs(&st.settings.lock().unwrap()).is_empty();
+    let db = st.db.lock().unwrap();
+    let facts = advise::week_facts(&db, t).map_err(es)?;
+    let w = advise::load_week(&db, t);
+    let making = has_ai && !facts.is_empty() && (w.is_none() || WEEK_MAKING.load(std::sync::atomic::Ordering::SeqCst));
+    if has_ai && w.is_none() && !facts.is_empty() {
+        let app2 = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if week_ai(&app2, false).await {
+                let _ = app2.emit("week-insight", ());
+            }
+        });
+    }
+    let (lines, at) = match w.filter(|w| w.ai) {
+        Some(w) => (w.lines, Some(w.at)),
+        None => (Vec::new(), None),
+    };
+    Ok(WeekOut { facts, lines, at, making })
+}
+
+/// 点「AI 重新看看」
+#[tauri::command]
+async fn week_refresh(app: AppHandle) -> R<bool> {
+    let ok = week_ai(&app, true).await;
+    let _ = app.emit("week-insight", ());
+    Ok(ok)
 }
 
 // ---------- 全局搜索 ----------
@@ -2869,6 +3271,14 @@ pub fn run() {
             review_summarize,
             brief_alert,
             brief_act,
+            set_prio,
+            prio_refresh,
+            advise_get,
+            overload_act,
+            sugg_act,
+            sugg_refresh,
+            week_insight,
+            week_refresh,
             nudge_act,
             plan_draft,
             backup_state,

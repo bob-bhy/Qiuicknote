@@ -334,7 +334,7 @@ function row(it, timeOnly = false) {
   meta += detailChips(it);
   const title = state.titleEdit === it.id
     ? `<input class="title-input" value="${esc(it.title)}" maxlength="200" />`
-    : `<span class="title" data-act="title" title="点击或双击这一行修改标题">${esc(it.title)}</span>${it.pinned && !it.done ? `<span class="pin-mark" title="已置顶">${icon('pin')}</span>` : ''}${!it.done && isFocusItem(it.id) ? `<span class="focus-mark" title="今日聚焦：先做这件">${icon('target')}</span>` : ''}`;
+    : `${prioBadge(it)}<span class="title" data-act="title" title="点击或双击这一行修改标题">${esc(it.title)}</span>${it.pinned && !it.done ? `<span class="pin-mark" title="已置顶">${icon('pin')}</span>` : ''}${!it.done && isFocusItem(it.id) ? `<span class="focus-mark" title="今日聚焦：先做这件">${icon('target')}</span>` : ''}`;
   const del = state.confirmDel === it.id
     ? '<button class="mini danger" data-act="del">确认删除</button>'
     : actBtn('del', 'trash', '删除', 'danger');
@@ -444,7 +444,8 @@ function next7Groups(items) {
     const info = typeof dayInfo === 'function' ? dayInfo(d) : {};
     const tag = info.off ? ` · ${info.off}放假` : info.work ? ` · ${info.work}调休上班` : info.fest ? ` · ${info.festName}` : '';
     const wkend = (d.getDay() === 0 || d.getDay() === 6) && !info.work;
-    h += `<div class="day7 ${list.length ? '' : 'empty7'} ${info.off || (wkend && !info.work) ? 'rest' : ''}" data-date="${key}">` + sec(dayTitle(d) + tag, list.length || '') +
+    const over = state.adv && state.adv.overloads.some((o) => o.day === key) ? ' · 排得有点满' : '';
+    h += `<div class="day7 ${list.length ? '' : 'empty7'} ${info.off || (wkend && !info.work) ? 'rest' : ''} ${over ? 'over7' : ''}" data-date="${key}">` + sec(dayTitle(d) + tag + over, list.length || '') +
       (list.length ? box(list, true) : `<div class="none7">没有安排${i ? '' : '，今天可以轻松点'}</div>`) + '</div>';
   }
   return h;
@@ -532,7 +533,12 @@ async function renderList() {
     renderHead();
   }
   let h = banners();
-  if (view === 'today' && !state.category) h += (await focusCard()) + (await briefCard());
+  const plain = !state.category;
+  if (plain && ['today', 'next7', 'later'].includes(view)) await loadAdvise();
+  if (tok !== renderSeq) return;
+  if (view === 'today' && plain) h += (await focusCard()) + overloadCards() + (await briefCard());
+  if (view === 'next7' && plain) h += overloadCards();
+  if (view === 'later' && plain) h += suggCard();
   if (tok !== renderSeq) return;
   if (view === 'next7' && !state.category) await ensureHolidays();
   if (tok !== renderSeq) return;
@@ -587,6 +593,10 @@ document.querySelector('.page').addEventListener('click', async (e) => {
   if (act === 'heat-mode') { state.heatMode = btn.dataset.mode; return renderReview(); }
   if (act.startsWith('focus-')) {
     try { await focusAction(act, btn); } catch (err) { toast(String(err), true); renderList(); }
+    return;
+  }
+  if (/^(ov|sg|wk)-/.test(act)) {
+    try { await adviseAction(act, btn); } catch (err) { toast(String(err), true); renderList(); }
     return;
   }
   if (act.startsWith('rev-')) {
@@ -1014,7 +1024,15 @@ function renderSettings() {
     <section data-tab="assist">
       <h3>${icon('sparkle')}AI 助手</h3>
       <p class="desc">每天早上的简报、拖延提醒、起草周计划、语音记一条。设置了 AI 由 AI 来写；没设置也会按本地规则提醒你。</p>
-      <div class="row"><label>今日简报</label><label class="switch-row"><input id="s-brief" type="checkbox" ${draft.brief_on ? 'checked' : ''} />每天 9:00 弹出今日简报：今天要做的、过期的、该跟进的客户</label></div>
+      <div class="row top"><label>每天早上</label><div class="checks">
+        <label class="switch-row"><input id="s-brief" type="checkbox" ${draft.brief_on ? 'checked' : ''} />每天 <input id="s-brief-time" class="time" type="time" value="${esc(draft.brief_time || '10:00')}" /> 弹出今日简报和 AI 洞察</label>
+        <div class="help" style="margin:0">今天要做的、优先级高的、过期的、该跟进的客户，哪天排太满、待安排的建议放哪天；周一还有每周洞察。</div>
+      </div></div>
+      <div class="row top"><label>优先级</label><div class="checks">
+        <label class="switch-row"><input id="s-prio" type="checkbox" ${draft.prio_on !== false ? 'checked' : ''} />在每条待办前标「高 / 中 / 低」（只标出来，不改顺序）</label>
+        <div class="help" style="margin:0">看截止时间、拖了几天、往后推了几次、是不是跟报价 / 付款 / 发货有关。设置了 AI 由 AI 判断；右键一条可以自己改。</div>
+      </div></div>
+      <div class="row"><label>超载提醒</label><div class="inline stale">一天排了超过 <input id="s-over" class="num" type="number" min="0" max="50" value="${draft.overload_max ?? 8}" /> 件，就提醒我挪一些（0 是不提醒）</div></div>
       <div class="row top"><label>下班收尾</label><div class="checks">
         <label class="switch-row"><input id="s-wrap" type="checkbox" ${draft.wrapup_on ? 'checked' : ''} />每天 <input id="s-wrap-time" class="time" type="time" value="${esc(draft.wrapup_time)}" /> 把今天没做完的列出来，一条条选「明天」「本周」「不做了」</label>
         <label class="switch-row"><input id="s-wrap-wk" type="checkbox" ${draft.wrapup_weekend ? 'checked' : ''} />周末也提醒</label>
@@ -1207,6 +1225,10 @@ function readDraft() {
   draft.plan_monday = $('s-plan-mon').checked;
   draft.plan_friday = $('s-plan-fri').checked;
   draft.brief_on = $('s-brief').checked;
+  draft.brief_time = $('s-brief-time').value || '10:00';
+  draft.prio_on = $('s-prio').checked;
+  const om = parseInt($('s-over').value, 10);
+  draft.overload_max = om >= 0 && om <= 50 ? om : 8;
   draft.wrapup_on = $('s-wrap').checked;
   draft.wrapup_time = $('s-wrap-time').value || '18:00';
   draft.wrapup_weekend = $('s-wrap-wk').checked;
@@ -1414,7 +1436,7 @@ async function renderReview() {
     tile('checkCircle', '本周完成', s.week_done, '件', `今天完成 ${doneToday} 件`) +
     tile('clock', '按时完成', rate, s.on_time_rate == null ? '' : '%', s.on_time_rate == null ? '最近 30 天还没有数据' : '最近 30 天') +
     '</div>';
-  h += await periodCard();
+  h += (await weekCard()) + (await periodCard());
   if (tok !== renderSeq) return;
 
   // 热力图：格子大小固定，宽度能放几周就放几周

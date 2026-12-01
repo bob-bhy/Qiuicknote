@@ -78,12 +78,46 @@ function greet() {
   return h < 12 ? '早上好' : h < 18 ? '下午好' : '晚上好';
 }
 
-// 每天 9:00 的今日简报
+// 每天早上（默认 10:00）的今日简报和 AI 洞察
+const PRIO_CN = { high: '高', mid: '中', low: '低' };
+function adviseSecs(b) {
+  let h = '';
+  if (b.high && b.high.length) {
+    h += `<div class="adv-sec"><div class="adv-st">${icon('flame')}今天优先级高的 ${b.high_n} 件</div>
+      ${b.high.map(([, t, w]) => `<div class="adv-li"><span class="prio p-high">高</span><span>${esc(t)}<span class="w"> · ${esc(w)}</span></span></div>`).join('')}</div>`;
+  }
+  if (b.overload) {
+    const o = b.overload;
+    h += `<div class="adv-sec"><div class="adv-st">${icon('calendar')}${esc(o.label)}排了 ${o.count} 件，有点满</div>
+      <div class="adv-li">建议把 ${o.moves.map((m) => `「${esc(m.title)}」`).slice(0, 3).join('')}${o.moves.length > 3 ? ` 等 ${o.moves.length} 件` : ''}挪到空一点的日子</div>
+      <div class="adv-b"><button class="btn sm" data-bact="overload:${esc(o.day)}">照建议挪</button><button class="btn sm ghost" data-bact="view:next7">去看看</button></div></div>`;
+  }
+  if (b.sugg) {
+    h += `<div class="adv-sec"><div class="adv-st">${icon('inbox')}待安排里 ${b.sugg} 条，帮你想好了放哪天</div>
+      <div class="adv-b"><button class="btn sm" data-bact="view:later">去看看</button></div></div>`;
+  }
+  if (b.week && b.week.length) {
+    h += `<div class="adv-sec"><div class="adv-st">${icon('sparkle')}本周洞察</div>
+      ${b.week.map((l) => `<div class="adv-li">· ${esc(l)}</div>`).join('')}
+      <div class="adv-b"><button class="btn sm ghost" data-bact="view:review">看回顾</button></div></div>`;
+  }
+  return h;
+}
+function adviseHeight(b) {
+  const lines = (t) => Math.ceil(t.length / 24);
+  let h = 0;
+  if (b.high && b.high.length) h += 34 + b.high.reduce((n, [, t, w]) => n + lines(t + w + ' · ') * 19 + 4, 0);
+  if (b.overload) h += 34 + 19 * 2 + 40;
+  if (b.sugg) h += 34 + 40;
+  if (b.week && b.week.length) h += 34 + b.week.reduce((n, l) => n + lines(l) * 19 + 4, 0) + 40;
+  return h;
+}
 function briefCard(b) {
   return `<div class="rem plan rem-brief">
     <div class="t">${icon('sparkle')}今日简报</div>
     <div class="bt">${esc(b.text)}</div>
-    <div class="b"><button class="btn sm primary" data-bact="open">打开今天</button><button class="btn sm" data-bact="ok">知道了</button></div>
+    ${adviseSecs(b)}
+    <div class="b" style="margin-top:10px"><button class="btn sm primary" data-bact="open">打开今天</button><button class="btn sm" data-bact="ok">知道了</button></div>
   </div>`;
 }
 
@@ -192,7 +226,7 @@ async function refresh() {
     </div>`;
   }).join('');
   // 隐藏的窗口里量不准高度，按条数估算（标题超过一行的多留一行）
-  const h = 52 + (hint ? 150 : 0) + (wrap ? wrapupHeight(wrap) : 0) + (brief ? 96 + Math.ceil(brief.text.length / 22) * 20 : 0) + prompts.length * 100 +
+  const h = 52 + (hint ? 150 : 0) + (wrap ? wrapupHeight(wrap) : 0) + (brief ? 96 + Math.ceil(brief.text.length / 22) * 20 + adviseHeight(brief) : 0) + prompts.length * 100 +
     items.reduce((sum, it) => sum + (it.title.length > 18 ? 122 : 100) + (moreOpen.has(it.id) ? 132 : 0), 0);
   invoke('fit_reminder', { height: h });
 }
