@@ -293,7 +293,8 @@ async function planAction(act, btn) {
     case 'plan-prev': case 'plan-next':
       state.planWeek = ymd(addDays(mon, act === 'plan-prev' ? -7 : 7));
       state.planNew = state.planEdit = state.planRemind = null;
-      return renderList();
+      await renderList();
+      return slideIn(listEl, act === 'plan-prev' ? -1 : 1);
     case 'plan-hist':
       state.planHist = !state.planHist;
       renderHead();
@@ -305,10 +306,13 @@ async function planAction(act, btn) {
       await renderList();
       $('scroll').scrollTop = 0;
       return;
-    case 'plan-this':
+    case 'plan-this': {
+      const back = state.planData && state.planData.week > ymd(mondayOf(new Date()));
       state.planWeek = null;
       state.planNew = state.planEdit = state.planRemind = null;
-      return renderList();
+      await renderList();
+      return slideIn(listEl, back ? -1 : 1);
+    }
     case 'plan-carried-ok':
       localStorage.setItem('plan-carried-ok-' + state.planData.week, '1');
       return renderPlan();

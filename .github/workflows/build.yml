@@ -64,7 +64,7 @@ jobs:
         run: |
           $env:QUICKNOTE_SELFTEST = "$env:RUNNER_TEMP\selftest.txt"
           $p = Start-Process -FilePath "src-tauri\target\release\quicknote.exe" -PassThru
-          if (-not $p.WaitForExit(150000)) { $p.Kill() }
+          if (-not $p.WaitForExit(300000)) { $p.Kill() }
           Get-Content $env:QUICKNOTE_SELFTEST -Encoding utf8
           if ((Get-Content $env:QUICKNOTE_SELFTEST -First 1 -Encoding utf8) -ne 'OK') { exit 1 }
       - name: 在 Windows 上试装安装包（和软件内更新用同样的方式），再试跑装好的软件
@@ -80,7 +80,7 @@ jobs:
           Write-Host "装好了：$($exe.FullName)"
           $env:QUICKNOTE_SELFTEST = "$env:RUNNER_TEMP\selftest2.txt"
           $q = Start-Process -FilePath $exe.FullName -PassThru
-          if (-not $q.WaitForExit(150000)) { $q.Kill() }
+          if (-not $q.WaitForExit(300000)) { $q.Kill() }
           Get-Content $env:QUICKNOTE_SELFTEST -Encoding utf8
           if ((Get-Content $env:QUICKNOTE_SELFTEST -First 1 -Encoding utf8) -ne 'OK') { exit 1 }
       - name: 在 Mac 上试跑

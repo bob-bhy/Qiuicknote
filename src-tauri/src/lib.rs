@@ -3100,9 +3100,9 @@ async fn selftest_report(app: AppHandle, ok: bool, log: String) {
 fn start_selftest_watchdog() {
     if let Some(p) = selftest_path() {
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(150));
+            std::thread::sleep(Duration::from_secs(280));
             let at = SELFTEST_AT.lock().map(|s| s.clone()).unwrap_or_default();
-            let _ = std::fs::write(&p, format!("TIMEOUT：150 秒内界面没有报告结果（命令调用可能卡住了）\n{at}\n"));
+            let _ = std::fs::write(&p, format!("TIMEOUT：280 秒内界面没有报告结果（命令调用可能卡住了）\n{at}\n"));
             std::process::exit(3);
         });
     }

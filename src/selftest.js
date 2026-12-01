@@ -4,6 +4,26 @@
   const withTimeout = (p, ms, name) =>
     Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('超时：' + name)), ms))]);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 等够 ms 之后，再等主窗口的后台调用都回来（界面画完）。Mac 跑机慢，只靠固定等待会时好时坏
+  const idle = () => !(window.__qnInflight > 0);
+  const settle = async (ms) => {
+    await sleep(ms);
+    const end = Date.now() + 3000;
+    for (let calm = 0; calm < 2 && Date.now() < end; ) {
+      calm = idle() ? calm + 1 : 0;
+      await sleep(30);
+    }
+  };
+  // 一直等到 fn() 为真（最多 ms），返回最后一次的结果
+  const until = async (fn, ms = 6000) => {
+    const end = Date.now() + ms;
+    for (;;) {
+      let v;
+      try { v = fn(); } catch (e) { v = null; }
+      if (v || Date.now() > end) return v;
+      await sleep(80);
+    }
+  };
   let on = false;
   try { on = await withTimeout(invoke('selftest_mode'), 15000, 'selftest_mode'); } catch (e) { return; }
   if (!on) return;
@@ -18,13 +38,14 @@
     const t = Date.now();
     invoke('selftest_step', { log: log.join('\n') + '\n… 正在：' + name }).catch(() => {});
     try {
-      const r = await withTimeout(fn(), 10000, name);
+      const r = await withTimeout(fn(), 20000, name);
       log.push(`✓ ${name} ${Date.now() - t}ms ${r ?? ''}`);
     } catch (e) {
       ok = false;
       log.push(`✗ ${name}: ${e}`);
     }
   };
+  await settle(800);
   const press = (el, key) => el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
   const items = (view) => invoke('list_items', { view, category: null, query: null });
 
@@ -47,7 +68,8 @@
     const q = document.getElementById('quick');
     q.value = '明天下午3点 AE-HPC 跟进';
     press(q, 'Enter');
-    await sleep(1500);
+    await settle(1500);
+    await until(() => { const a = document.querySelector('#side .nav.active'); return a && a.dataset.view === 'upcoming' && [...document.querySelectorAll('#list .item')].some((e) => e.textContent.includes('AE-HPC')); });
     const active = document.querySelector('#side .nav.active');
     if (!active || active.dataset.view !== 'upcoming') throw new Error('没有跳到未来，当前：' + (active && active.textContent));
     const el = [...document.querySelectorAll('#list .item')].find((e) => e.textContent.includes('AE-HPC'));
@@ -59,12 +81,12 @@
     const el = [...document.querySelectorAll('#list .item')].find((e) => e.textContent.includes('AE-HPC'));
     id = Number(el.dataset.id);
     el.querySelector('.title').click();
-    await sleep(300);
+    await settle(300);
     const inp = document.querySelector('#list .title-input');
     if (!inp) throw new Error('没有出现输入框');
     inp.value = 'AE-HPC 跟进报价';
     press(inp, 'Enter');
-    await sleep(600);
+    await settle(600);
     const it = (await items('upcoming')).find((i) => i.id === id);
     if (it.title !== 'AE-HPC 跟进报价') throw new Error('标题没改成：' + it.title);
     return it.title;
@@ -74,20 +96,20 @@
     // 双击在行的空白处（meta 那一行右边），不是标题上
     el.querySelector('.body').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     let inp;
-    for (let i = 0; i < 15 && !(inp = document.querySelector('#list .title-input')); i++) await sleep(100);
+    for (let i = 0; i < 15 && !(inp = document.querySelector('#list .title-input')); i++) await settle(100);
     if (!inp) throw new Error('双击后没有出现输入框');
     inp.value = 'AE-HPC 跟进报价单';
     press(inp, 'Enter');
-    await sleep(600);
+    await settle(600);
     let it = (await items('upcoming')).find((i) => i.id === id);
     if (it.title !== 'AE-HPC 跟进报价单') throw new Error('标题没改成：' + it.title);
     // 双击按钮不应该进入改标题
     el = document.querySelector(`#list .item[data-id="${id}"]`);
     el.querySelector('.acts [data-act="d-open"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-    await sleep(200);
+    await settle(200);
     if (document.querySelector('#list .title-input')) throw new Error('双击按钮也进了改标题');
     await invoke('rename_item', { id, title: 'AE-HPC 跟进报价' });
-    await sleep(300);
+    await settle(300);
     return it.title;
   });
   await step('toggle_pin', async () => {
@@ -108,7 +130,7 @@
     if (!c.includes('测试2')) throw new Error('没改名');
     c = await invoke('delete_category', { name: '测试2' });
     if (c.includes('测试2')) throw new Error('没删掉');
-    await sleep(500);
+    await settle(500);
     return c.join('、');
   });
   await step('sidebar', async () => {
@@ -118,36 +140,37 @@
   });
   await step('设置页', async () => {
     document.querySelector('#side .nav[data-view="settings"]').click();
-    await sleep(600);
+    await settle(600);
+    await until(() => document.querySelector('#list .settings #s-model'));
     if (!document.querySelector('#list .settings #s-model')) throw new Error('设置页没显示');
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(600);
+    await settle(600);
     return 'ok';
   });
   await step('回顾页', async () => {
     document.querySelector('#side .streak-card').click();
-    await sleep(800);
+    await settle(800);
     const cells = document.querySelectorAll('#list .heat.big .hc[data-d]').length;
     if (!cells) throw new Error('热力图没显示');
     if (document.querySelectorAll('#list .tiles .tile').length !== 4) throw new Error('统计卡片不对');
     const s = await invoke('stats', { start: ymd(new Date()) });
     if (!s.recorded_today || s.streak < 1) throw new Error('今天记过了，连续天数应该至少 1：' + JSON.stringify(s));
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(600);
+    await settle(600);
     return `${cells} 格，连续 ${s.streak} 天`;
   });
   await step('打勾完成 → 撤销', async () => {
-    const el = document.querySelector('#list .item:not(.done)');
+    const el = await until(() => document.querySelector('#list .item:not(.done)'));
     if (!el) throw new Error('今天没有可完成的');
     const cid = Number(el.dataset.id);
     el.querySelector('.check').click();
-    await sleep(1400);
+    await settle(1400);
     const t = document.getElementById('toast');
     if (t.classList.contains('hidden') || !t.textContent.includes('今天')) throw new Error('没有完成提示：' + t.textContent);
     if (!(await items('done')).some((i) => i.id === cid)) throw new Error('没有完成');
     const cheer = !!document.querySelector('#list .empty.cheer');
     t.querySelector('.toast-btn').click();
-    await sleep(900);
+    await settle(900);
     if ((await items('done')).some((i) => i.id === cid)) throw new Error('撤销后还是完成状态');
     if (!document.querySelector(`#list .item[data-id="${cid}"]`)) throw new Error('撤销后列表里没有');
     return (cheer ? '清空庆祝 ✓ ' : '') + t.textContent;
@@ -157,7 +180,8 @@
   const sec0 = () => document.querySelector('#list .psec');
   await step('周计划页', async () => {
     document.querySelector('#side .nav[data-view="plan"]').click();
-    await sleep(800);
+    await settle(800);
+    await until(() => document.querySelectorAll('#list .psec').length === 4);
     const n = document.querySelectorAll('#list .psec').length;
     if (n !== 4) throw new Error('应该有 4 栏，实际 ' + n);
     if (document.querySelector('#head h1').textContent !== '本周计划') throw new Error('标题不对：' + document.querySelector('#head h1').textContent);
@@ -165,19 +189,19 @@
   });
   await step('加一行 → 回车接着写', async () => {
     sec0().querySelector('.pl.add').click();
-    await sleep(500);
+    await settle(500);
     let inp = sec0().querySelector('.plan-input');
     if (!inp || document.activeElement !== inp) throw new Error('没有出现输入框或没有自动聚焦');
     inp.value = 'JO-PINE 跟进报价';
     press(inp, 'Enter');
-    await sleep(900);
+    await settle(900);
     inp = sec0().querySelector('.plan-input[data-new]');
     if (!inp || document.activeElement !== inp) throw new Error('回车后没有接着出现新的一行');
     inp.value = 'GB-LC 寄样品';
     press(inp, 'Enter');
-    await sleep(900);
+    await settle(900);
     press(sec0().querySelector('.plan-input'), 'Escape');
-    await sleep(600);
+    await settle(600);
     if (sec0().querySelector('.plan-input')) throw new Error('Esc 后输入框还在');
     const w = await wk();
     const t = w.lines.filter((l) => l.section === w.sections[0]).map((l) => l.text);
@@ -187,14 +211,14 @@
   await step('粘贴 Excel 一列', async () => {
     const s2 = () => document.querySelectorAll('#list .psec')[2];
     s2().querySelector('.pl.add').click();
-    await sleep(500);
+    await settle(500);
     const inp = s2().querySelector('.plan-input');
     const dt = new DataTransfer();
     dt.setData('text/plain', 'W2-ES-NORV-261019-JNP\r\nL-SLA-261126-FT\t2台\r\n\r\nIL-SLA\r\n');
     inp.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-    await sleep(1000);
+    await settle(1000);
     press(document.querySelector('#list .plan-input'), 'Escape');
-    await sleep(500);
+    await settle(500);
     const w = await wk();
     const t = w.lines.filter((l) => l.section === w.sections[2]).map((l) => l.text);
     if (t.join('|') !== 'W2-ES-NORV-261019-JNP|L-SLA-261126-FT 2台|IL-SLA') throw new Error('粘贴结果不对：' + t.join('|'));
@@ -202,19 +226,19 @@
   });
   await step('点一下改字', async () => {
     sec0().querySelector('.pl[data-id] .tx').click();
-    await sleep(500);
+    await settle(500);
     const inp = sec0().querySelector('.plan-input[data-id]');
     if (!inp) throw new Error('没有出现输入框');
     inp.value = 'JO-PINE 跟进报价（周三前）';
     press(inp, 'Escape');
-    await sleep(500);
+    await settle(500);
     sec0().querySelector('.pl[data-id] .tx').click();
-    await sleep(500);
+    await settle(500);
     const inp2 = sec0().querySelector('.plan-input[data-id]');
     inp2.value = 'JO-PINE 跟进报价（周三前）';
     // 「点别处」：CI 上过了 9 点会弹出今日简报、周一定计划的提醒窗口抢走焦点，blur() 就不会触发，直接发 focusout
     inp2.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-    await sleep(900);
+    await settle(900);
     const w = await wk();
     if (w.lines[0].text !== 'JO-PINE 跟进报价（周三前）') throw new Error('没改成：' + w.lines[0].text);
     return w.lines[0].text;
@@ -223,13 +247,13 @@
     const el = sec0().querySelector('.pl[data-id]');
     const lid = Number(el.dataset.id);
     el.querySelector('.ck').click();
-    await sleep(1000);
+    await settle(1000);
     if (!(await wk()).lines.find((l) => l.id === lid).done) throw new Error('没有划掉');
     if (!sec0().querySelector(`.pl.done[data-id="${lid}"]`)) throw new Error('划掉后不见了（应该还在，只是划掉）');
     const c = await invoke('counts');
     if (c.plan_done !== 1 || c.plan_total !== 5) throw new Error('左栏进度不对：' + c.plan_done + '/' + c.plan_total);
     document.querySelector('#toast .toast-btn').click();
-    await sleep(900);
+    await settle(900);
     if ((await wk()).lines.find((l) => l.id === lid).done) throw new Error('撤销后还是划掉的');
     return `左栏 ${c.plan_done} / ${c.plan_total}`;
   });
@@ -239,20 +263,20 @@
     const d = new Date(Date.now() + 86400000);
     const due = `${ymd(d)} 10:00:00`;
     await invoke('plan_set_remind', { id: l.id, dueAt: due });
-    await sleep(600);
+    await settle(600);
     const l2 = (await wk()).lines.find((x) => x.id === l.id);
     if (l2.remind_at !== due) throw new Error('提醒时间不对：' + l2.remind_at);
     if (!document.querySelector(`#list .pl[data-id="${l.id}"] .tag`)) throw new Error('这一行上没显示提醒');
     const it = (await items('upcoming')).find((i) => i.id === l2.item_id);
     if (!it || it.title !== 'GB-LC 寄样品') throw new Error('待办里没有这条提醒');
     await invoke('complete_item', { id: it.id });
-    await sleep(600);
+    await settle(600);
     if (!(await wk()).lines.find((x) => x.id === l.id).done) throw new Error('完成待办后，计划里这一行没划掉');
     return '已同步';
   });
   await step('相关待办', async () => {
     await invoke('add_item', { raw: '明天 IL-SLA 跟进合同' });
-    await sleep(900);
+    await settle(900);
     const tag = [...document.querySelectorAll('#list .tag[data-act="plan-related"]')].find((e) => e.dataset.code === 'IL-SLA');
     if (!tag) throw new Error('IL-SLA 那一行没显示相关待办');
     return tag.textContent.trim();
@@ -261,12 +285,12 @@
     const el = [...document.querySelectorAll('#list .pl[data-id]')].find((e) => e.textContent.includes('IL-SLA'));
     const lid = Number(el.dataset.id);
     el.querySelector('.pacts [data-act="plan-remind"]').click();
-    await sleep(500);
+    await settle(500);
     const f = document.querySelector('#list .plan-remind');
     if (!f) throw new Error('没有出现设提醒的框');
     [...f.querySelectorAll('[data-act="plan-qt"]')].find((b) => b.textContent === '明天 9:00').click();
     f.querySelector('[data-act="plan-remind-save"]').click();
-    await sleep(800);
+    await settle(800);
     const l = (await wk()).lines.find((x) => x.id === lid);
     if (!l.remind_at || !l.remind_at.endsWith('09:00:00')) throw new Error('没设上：' + l.remind_at);
     if (document.querySelector('#list .plan-remind')) throw new Error('设好后框没关');
@@ -274,11 +298,11 @@
   });
   await step('翻到下一周', async () => {
     document.querySelector('#head [data-act="plan-next"]').click();
-    await sleep(700);
+    await settle(700);
     if (document.querySelector('#head h1').textContent !== '下周计划') throw new Error('标题不对：' + document.querySelector('#head h1').textContent);
     if (document.querySelector('#list .pl[data-id]')) throw new Error('下周应该是空的');
     document.querySelector('#head [data-act="plan-this"]').click();
-    await sleep(700);
+    await settle(700);
     if (document.querySelectorAll('#list .pl[data-id]').length !== 5) throw new Error('回到本周后行数不对');
     return 'ok';
   });
@@ -290,23 +314,23 @@
     c = await invoke('plan_section_delete', { name: '测试栏2' });
     if (c.includes('测试栏2')) throw new Error('没删掉');
     await invoke('plan_prompts');
-    await sleep(400);
+    await settle(400);
     return c.join('、');
   });
   await step('设置页里的周计划', async () => {
     document.querySelector('#side .nav[data-view="settings"]').click();
-    await sleep(600);
+    await settle(600);
     const n = document.querySelectorAll('#list .settings [data-psec]').length;
     if (n !== 4) throw new Error('设置里栏目数不对：' + n);
     if (!document.getElementById('s-plan-mon')) throw new Error('没有周一提醒开关');
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(600);
+    await settle(600);
     return n + ' 栏';
   });
   // ---------- AI 助手（CI 里没有 AI Key，测本地规则这条路） ----------
   await step('今日简报', async () => {
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(900);
+    await settle(900);
     const card = document.querySelector('#list .brief');
     if (!card) throw new Error('「今天」页没有简报');
     const b = await invoke('daily_brief');
@@ -317,11 +341,11 @@
   await step('拖延提醒 → 放进待安排', async () => {
     const it = await invoke('add_item', { raw: '今天 23:00 更新 CRM 客户资料' });
     for (let i = 0; i < 3; i++) await invoke('snooze_item', { id: it.id, mode: 'tomorrow' });
-    await sleep(900);
+    await settle(900);
     const row = [...document.querySelectorAll('#list .nudge.postponed')].find((e) => e.textContent.includes('CRM'));
     if (!row) throw new Error('推了 3 次，简报里没有提醒');
     row.querySelector('[data-act="nudge-someday"]').click();
-    await sleep(900);
+    await settle(900);
     if (!(await items('later')).some((i) => i.id === it.id)) throw new Error('没有放进待安排');
     if ([...document.querySelectorAll('#list .nudge.postponed')].some((e) => e.textContent.includes('CRM'))) throw new Error('放进待安排后提醒还在');
     return row.querySelector('.nd-t').textContent;
@@ -329,16 +353,16 @@
   await step('起草周计划（没设置 AI 按待办列）', async () => {
     await invoke('add_item', { raw: '今天 22:00 SG-DLX-261120-RK 发货' });
     document.querySelector('#side .nav[data-view="plan"]').click();
-    await sleep(800);
+    await settle(800);
     const before = (await wk()).lines.length;
     document.querySelector('#head [data-act="plan-draft"]').click();
-    await sleep(1200);
+    await settle(1200);
     const panel = document.querySelector('#list .draft');
     if (!panel || panel.classList.contains('loading')) throw new Error('没有出现起草结果');
     const rows = panel.querySelectorAll('.draft-row input');
     if (!rows.length) throw new Error('应该列出这周要做的待办：' + panel.textContent.trim().slice(0, 80));
     panel.querySelector('[data-act="draft-add"]').click();
-    await sleep(900);
+    await settle(900);
     const w = await wk();
     if (w.lines.length !== before + rows.length) throw new Error(`加进去的行数不对：${before} → ${w.lines.length}`);
     if (!w.lines.some((l) => l.text.includes('SG-DLX-261120-RK') && l.section === '待发货')) throw new Error('发货的没放进「待发货」');
@@ -347,12 +371,12 @@
   });
   await step('设置里的 AI 助手', async () => {
     document.querySelector('#side .nav[data-view="settings"]').click();
-    await sleep(600);
+    await settle(600);
     if (!document.getElementById('s-brief') || !document.getElementById('s-stale')) throw new Error('没有简报、拖延提醒的设置');
     const s = await invoke('get_settings');
     if (s.brief_on !== true || s.stale_days !== 7) throw new Error('默认值不对：' + s.brief_on + ' ' + s.stale_days);
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(600);
+    await settle(600);
     return 'ok';
   });
   // ---------- 一句话改待办、随口问（同样走本地规则） ----------
@@ -370,18 +394,18 @@
     const q = document.getElementById('quick');
     q.value = '把 QA-TEST 的跟进改到大后天';
     press(q, 'Enter');
-    await sleep(1200);
+    await settle(1200);
     const row = document.querySelector('#ask-box .ap-row');
     if (!row || !row.textContent.includes('QA-TEST')) throw new Error('没有列出要改的待办：' + document.getElementById('ask-box').textContent.trim().slice(0, 80));
     press(q, 'Enter');
-    await sleep(900);
+    await settle(900);
     const after = (await items('all')).find((i) => i.id === it.id);
     if (after.due_at !== dayAfter(3, '10:00')) throw new Error('时间没改对：' + after.due_at);
     if (document.querySelector('#ask-box .ask-panel')) throw new Error('改完面板没关');
     const undo = document.querySelector('#toast .toast-btn');
     if (!undo) throw new Error('提示里没有撤销');
     undo.click();
-    await sleep(900);
+    await settle(900);
     const back = (await items('all')).find((i) => i.id === it.id);
     if (back.due_at !== dayAfter(2, '10:00')) throw new Error('撤销后时间不对：' + back.due_at);
     return `${row.querySelector('.ap-ch').textContent.trim()}`;
@@ -390,19 +414,19 @@
     const q = document.getElementById('quick');
     q.value = 'QA-TEST 最近我都做了什么';
     press(q, 'Enter');
-    await sleep(1200);
+    await settle(1200);
     const ans = document.querySelector('#ask-box .ap-ans');
     if (!ans || !ans.textContent.includes('QA-TEST')) throw new Error('没有回答：' + document.getElementById('ask-box').textContent.trim().slice(0, 80));
     if (!document.querySelector('#ask-box .ap-it')) throw new Error('回答下面没有列出相关待办');
     document.querySelector('#ask-box [data-aa="close"]').click();
-    await sleep(300);
+    await settle(300);
     if (document.querySelector('#ask-box .ask-panel')) throw new Error('关不掉');
     return ans.textContent.slice(0, 40);
   });
   // ---------- 语音记一条（自测时没有麦克风，用一段假的声音；CI 里没有 Key，测提示） ----------
   await step('语音：录一段 → 16kHz WAV', async () => {
     await Voice.start();
-    await sleep(700);
+    await settle(700);
     const b64 = Voice.stop();
     const bin = atob(b64);
     if (bin.slice(0, 4) !== 'RIFF' || bin.slice(8, 12) !== 'WAVE') throw new Error('不是 WAV');
@@ -416,7 +440,7 @@
     const who = await invoke('voice_ready');
     if (who) return '用 ' + who;
     document.getElementById('mic').click();
-    await sleep(600);
+    await settle(600);
     const pv = document.getElementById('preview');
     if (!pv.classList.contains('err') || !pv.textContent.includes('DeepSeek')) throw new Error('没有提示：' + pv.textContent);
     let msg = '';
@@ -454,7 +478,7 @@
   });
   await step('备份：每天自动一份、手动备份、恢复', async () => {
     let b = await invoke('backup_state');
-    for (let i = 0; i < 20 && !b.list.length; i++) { await sleep(500); b = await invoke('backup_state'); }
+    for (let i = 0; i < 20 && !b.list.length; i++) { await settle(500); b = await invoke('backup_state'); }
     if (!b.list.some((x) => x.kind === 'auto')) throw new Error('没有自动备份：' + JSON.stringify(b));
     const before = (await items('all')).length;
     const m = await invoke('backup_now');
@@ -469,45 +493,45 @@
   await step('设置页：备份和开机启动', async () => {
     document.querySelector('#side .nav[data-view="settings"]').click();
     const shown = () => document.querySelector('#s-backup .bk-row') && document.querySelector('#s-auto-state') && document.querySelector('#s-auto-state').textContent;
-    for (let i = 0; i < 25 && !shown(); i++) await sleep(200);
+    for (let i = 0; i < 25 && !shown(); i++) await settle(200);
     if (!document.querySelector('#s-backup .bk-row')) throw new Error('备份列表没显示');
     if (!document.querySelector('#s-auto-state').textContent) throw new Error('开机启动状态没显示');
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(600);
+    await settle(600);
     return document.querySelector('#s-backup') ? '' : 'ok';
   });
   // ---------- 0.9.0：备注、子任务、附件 ----------
   await step('详情：备注、子任务、粘贴截图', async () => {
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(600);
+    await settle(600);
     const it = await invoke('add_item', { raw: '今天下午4点给 GB-LC 报价', onDate: null });
     document.querySelector('#side .nav[data-view="all"]').click();
-    await sleep(800);
+    await settle(800);
     const row = () => document.querySelector(`#list .item[data-id="${it.id}"]`);
     row().querySelector('[data-act="d-open"]').click();
-    await sleep(800);
+    await settle(800);
     const ta = row().querySelector('.note-input');
     if (!ta) throw new Error('详情没展开');
     ta.focus();
     ta.value = '联系人：王总 138xxxx';
     ta.dispatchEvent(new Event('input', { bubbles: true }));
     ta.blur();
-    await sleep(800);
+    await settle(800);
     let si = row().querySelector('.sub-input');
     si.focus();
     si.value = '问清楚数量';
     press(si, 'Enter');
-    await sleep(800);
+    await settle(800);
     si = row().querySelector('.sub-input');
     if (document.activeElement !== si) throw new Error('回车后输入框没留着焦点');
     si.value = '找 H3C 拿底价';
     press(si, 'Enter');
-    await sleep(800);
+    await settle(800);
     row().querySelector('.sub [data-act="d-sub-toggle"]').click();
-    await sleep(800);
+    await settle(800);
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
     await invoke('attach_image', { itemId: it.id, name: null, data: png });
-    await sleep(1000);
+    await settle(1000);
     const d = await invoke('item_detail', { id: it.id });
     if (d.item.note !== '联系人：王总 138xxxx') throw new Error('备注没存上：' + d.item.note);
     if (d.subtasks.length !== 2 || !d.subtasks[0].done) throw new Error('子任务不对：' + JSON.stringify(d.subtasks));
@@ -517,7 +541,7 @@
     if (!chips.includes('1/2')) throw new Error('列表上没显示子任务进度：' + chips);
     await invoke('delete_item', { id: it.id });
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(600);
+    await settle(600);
     return chips.replace(/\s+/g, ' ').trim();
   });
   // ---------- 0.10.0：全局搜索、今日聚焦、周 / 月回顾 ----------
@@ -533,7 +557,7 @@
     const q = document.getElementById('search');
     q.value = 'zx-qt';
     q.dispatchEvent(new Event('input', { bubbles: true }));
-    await sleep(1200);
+    await settle(1200);
     const secs = [...document.querySelectorAll('#list .sec')].map((e) => e.textContent).join(' ');
     if (!secs.includes('没完成') || !secs.includes('已完成') || !secs.includes('周计划')) throw new Error('分组不对：' + secs);
     if (document.querySelectorAll('#list .item').length !== 3) throw new Error('应该找到 3 条待办');
@@ -541,14 +565,14 @@
     if (!document.querySelector('#list mark')) throw new Error('没标出找到的词');
     q.value = 'KQ-77 共享盘';
     q.dispatchEvent(new Event('input', { bubbles: true }));
-    await sleep(1200);
+    await settle(1200);
     const found = document.querySelector('#list .item .found');
     if (document.querySelectorAll('#list .item').length !== 1 || !found || !found.textContent.startsWith('备注')) throw new Error('两个词都在备注里应该找到 1 条');
     q.value = '合同';
     q.dispatchEvent(new Event('input', { bubbles: true }));
-    await sleep(1200);
+    await settle(1200);
     document.querySelector('#list .s-pl').click();
-    await sleep(1200);
+    await settle(1200);
     const active = document.querySelector('#side .nav.active');
     if (!active || active.dataset.view !== 'plan') throw new Error('点周计划没跳过去');
     for (const it of [a, b, c]) await invoke('delete_item', { id: it.id });
@@ -560,7 +584,7 @@
     // Mac 的测试机慢：今日聚焦要等后台挑好才画出来，多等一会
     let card = null;
     for (let i = 0; i < 25 && !card; i++) {
-      await sleep(400);
+      await settle(400);
       card = document.querySelector('#list .focus');
     }
     if (!card) throw new Error('今天页没有今日聚焦');
@@ -568,18 +592,18 @@
       // 前面的步骤可能留下了更急的事：换到它为止
       for (let i = 0; i < 8 && card && !card.textContent.includes('RT-NV') && card.querySelector('[data-act="focus-skip"]'); i++) {
         card.querySelector('.fc-f [data-act="focus-skip"]').click();
-        await sleep(900);
+        await settle(900);
         card = document.querySelector('#list .focus');
       }
     }
     if (!card.textContent.includes('RT-NV')) throw new Error('没挑到今天截止的付尾款：' + card.textContent);
     if (!card.querySelector('.fc-why').textContent.includes('前要完成')) throw new Error('理由不对：' + card.querySelector('.fc-why').textContent);
     card.querySelector('.fc-f [data-act="focus-done"]').click();
-    await sleep(1600);
+    await settle(1600);
     card = document.querySelector('#list .focus');
     if (!card || !card.classList.contains('done')) throw new Error('做完以后没有显示做完了');
     card.querySelector('[data-act="focus-next"]').click();
-    await sleep(1000);
+    await settle(1000);
     card = document.querySelector('#list .focus');
     if (!card || card.classList.contains('done')) throw new Error('再挑一件没反应');
     await invoke('reopen_item', { id: it.id });
@@ -588,32 +612,32 @@
   });
   await step('回顾：本周、本月、往前翻', async () => {
     document.querySelector('#side [data-view="review"]').click();
-    await sleep(1000);
+    await settle(1000);
     const card = () => document.querySelector('#list .review-card');
     if (!card()) throw new Error('回顾页没有周回顾');
     if (!card().querySelector('.rv-sum p').textContent) throw new Error('没有总结');
     card().querySelector('[data-act="rev-kind"][data-kind="month"]').click();
-    await sleep(800);
+    await settle(800);
     if (!card().querySelector('h3').textContent.includes('本月')) throw new Error('没切到本月：' + card().querySelector('h3').textContent);
     card().querySelector('[data-act="rev-go"]').click();
-    await sleep(800);
+    await settle(800);
     if (!card().querySelector('h3').textContent.includes('上月')) throw new Error('没翻到上月');
     const r = await invoke('period_review', { period: 'week:' + ymd(new Date()) });
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(600);
+    await settle(600);
     return `本周记了 ${r.created} 条，完成 ${r.done} 件`;
   });
   // ---------- 0.11.0：拖动、键盘、进度环 ----------
   await step('拖到左边栏「待安排」、日历上的一天', async () => {
     const it = await invoke('add_item', { raw: '明天下午3点 DR-AG 回访', onDate: null });
     document.querySelector('#side .nav[data-view="upcoming"]').click();
-    await sleep(900);
+    await settle(900);
     // 传进来的是「怎么找」，页面随时可能重画，每次都现找
     const dragTo = async (elOf, targetOf) => {
       if (!elOf() || !targetOf()) throw new Error('要拖的东西或放下的地方不在页面上');
       // 窗口小的时候格子可能在下面看不到的地方，先滚过去
       targetOf().scrollIntoView({ block: 'center' });
-      await sleep(250);
+      await settle(250);
       const el = elOf();
       const target = targetOf();
       if (!el || !target) throw new Error('页面刚重画过，要拖的东西不在了');
@@ -627,26 +651,26 @@
         const x0 = a.left + Math.min(60, a.width / 2);
         const y0 = a.top + Math.min(14, a.height / 2);
         window.dispatchEvent(new PointerEvent('pointermove', opt(x0 + ((b.left + 30 - x0) * i) / 6, y0 + ((b.top + b.height / 2 - y0) * i) / 6)));
-        await sleep(30);
+        await settle(30);
       }
       window.dispatchEvent(new PointerEvent('pointerup', opt(b.left + 30, b.top + b.height / 2)));
-      await sleep(900);
+      await settle(900);
     };
     const row = () => document.querySelector(`#list .item[data-id="${it.id}"] .title`);
     await dragTo(row, () => document.querySelector('#side .nav[data-view="later"]'));
     let got = (await invoke('list_items', { view: 'later', category: null, query: null })).find((i) => i.id === it.id);
     if (!got) throw new Error('拖到待安排没生效');
     document.querySelector('#side .nav[data-view="calendar"]').click();
-    await sleep(900);
+    await settle(900);
     const d = new Date(Date.now() + 3 * 86400e3);
     let cell = document.querySelector(`.cal-day[data-date="${ymd(d)}"]`);
-    if (!cell) { document.querySelector('[data-act="cal-next"]').click(); await sleep(700); cell = document.querySelector(`.cal-day[data-date="${ymd(d)}"]`); }
+    if (!cell) { document.querySelector('[data-act="cal-next"]').click(); await settle(700); cell = document.querySelector(`.cal-day[data-date="${ymd(d)}"]`); }
     // 从「全部待办」拖不到日历，这里直接用后台命令把它放到那天，再在日历上拖到下一天
     await invoke('move_item', { id: it.id, to: 'date:' + ymd(d) });
     // 等日历按新数据重画完（改完后台会通知刷新，慢的电脑上要等一会儿），再拿格子
     const chipOf = () => document.querySelector(`.cal-day .chip[data-id="${it.id}"]`);
-    for (let i = 0; i < 20 && !chipOf(); i++) await sleep(200);
-    await sleep(800);
+    for (let i = 0; i < 20 && !chipOf(); i++) await settle(200);
+    await settle(800);
     if (!chipOf()) throw new Error('日历上没有这一条');
     const d2 = new Date(d.getTime() + 86400e3);
     const cell2 = document.querySelector(`.cal-day[data-date="${ymd(d2)}"]`);
@@ -657,7 +681,7 @@
         try { await dragTo(chipOf, () => document.querySelector(`.cal-day[data-date="${ymd(d2)}"]`)); err = null; } catch (e) { err = e; }
         got = (await invoke('list_items', { view: 'all', category: null, query: null })).find((i) => i.id === it.id);
         if (got.due_at.startsWith(ymd(d2))) break;
-        await sleep(1000);
+        await settle(1000);
       }
       if (!got.due_at.startsWith(ymd(d2))) throw err || new Error('日历上拖到下一天没生效：' + got.due_at);
     }
@@ -667,22 +691,22 @@
   await step('键盘：↓ 选中，T 推到明天，空格完成', async () => {
     const a = await invoke('add_item', { raw: '今天 23:58 KB-ONE 键盘测试一', onDate: null });
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(900);
+    await settle(900);
     document.activeElement && document.activeElement.blur();
     const key = (k) => document.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
     for (let i = 0; i < 30 && state.sel !== a.id; i++) key('ArrowDown');
     if (state.sel !== a.id) throw new Error('↓ 选不到这一条');
     if (!document.querySelector(`#list .item.sel[data-id="${a.id}"]`)) throw new Error('选中的没有标出来');
     key('t');
-    await sleep(900);
+    await settle(900);
     let got = (await invoke('list_items', { view: 'all', category: null, query: null })).find((i) => i.id === a.id);
     const tm = new Date(Date.now() + 86400e3);
     if (!got.due_at.startsWith(ymd(tm))) throw new Error('T 没推到明天：' + got.due_at);
     document.querySelector('#side .nav[data-view="upcoming"]').click();
-    await sleep(900);
+    await settle(900);
     state.sel = a.id;
     key(' ');
-    await sleep(1500);
+    await settle(1500);
     got = (await invoke('list_items', { view: 'done', category: null, query: null })).find((i) => i.id === a.id);
     if (!got) throw new Error('空格没完成');
     await invoke('delete_item', { id: a.id });
@@ -700,7 +724,8 @@
     const it = await invoke('add_item', { raw: '整理 RG-ONE 资料', onDate: null });
     await invoke('sub_add', { itemId: it.id, texts: ['一', '二'], after: null });
     document.querySelector('#side .nav[data-view="later"]').click();
-    await sleep(900);
+    await settle(900);
+    await until(() => document.querySelector(`#list .item[data-id="${it.id}"] svg.ring`));
     if (!document.querySelector(`#list .item[data-id="${it.id}"] svg.ring`)) throw new Error('没显示进度环');
     await invoke('delete_item', { id: it.id });
     return order;
@@ -708,7 +733,7 @@
   await step('桌面小窗：打开、记一条（有时间 / 没写时间都马上显示）、直接改标题和时间、打勾、取消、换颜色、收成竖边、关掉', async () => {
     const { listen, emit } = window.__TAURI__.event;
     await invoke('widget_set', { on: true, top: true });
-    await sleep(600);
+    await settle(600);
     if (!(await invoke('window_visible', { label: 'widget' }))) throw new Error('小窗没显示出来');
     if (!(await invoke('get_settings')).widget_top) throw new Error('钉在最前面没存上');
     let un;
@@ -729,7 +754,7 @@
     await invoke('widget_fold', { fold: true });
     let sz1;
     for (let i = 0; i < 15; i++) {
-      await sleep(200);
+      await settle(200);
       sz1 = await invoke('window_size', { label: 'widget' });
       if (sz1 && sz1[0] <= 40) break;
     }
@@ -738,13 +763,13 @@
     await invoke('widget_fold', { fold: false });
     let sz2;
     for (let i = 0; i < 15; i++) {
-      await sleep(200);
+      await settle(200);
       sz2 = await invoke('window_size', { label: 'widget' });
       if (sz2 && sz2[0] >= 200) break;
     }
     if (!sz2 || Math.abs(sz2[0] - sz0[0]) > 2 || Math.abs(sz2[1] - sz0[1]) > 2) throw new Error(`展开后大小不对：${JSON.stringify(sz0)} → ${JSON.stringify(sz2)}`);
     await invoke('widget_set', { on: false, top: false });
-    await sleep(400);
+    await settle(400);
     if (await invoke('window_visible', { label: 'widget' })) throw new Error('收起以后还显示着');
     await invoke('delete_item', { id: res.id });
     await invoke('delete_item', { id: res.id2 });
@@ -759,7 +784,7 @@
     const w = await invoke('wrapup_alert');
     if (!w || ![a, b, c].every((x) => w.items.some((i) => i.id === x.id))) throw new Error('收尾里没列全：' + JSON.stringify(w && w.items.map((i) => i.title)));
     let shown = false;
-    for (let i = 0; i < 15 && !shown; i++) { await sleep(200); shown = await invoke('window_visible', { label: 'reminder' }); }
+    for (let i = 0; i < 15 && !shown; i++) { await settle(200); shown = await invoke('window_visible', { label: 'reminder' }); }
     let un;
     const res = await new Promise((resolve, reject) => {
       listen('reminder-selftest-result', (e) => resolve(e.payload)).then((f) => { un = f; });
@@ -780,13 +805,13 @@
   });
   await step('外观：深色、主题色、字号，点了就生效', async () => {
     document.querySelector('#side .nav[data-view="settings"]').click();
-    await sleep(700);
+    await settle(700);
     const css = (k) => getComputedStyle(document.documentElement).getPropertyValue(k).trim().toLowerCase();
     const click = async (look, v) => {
       const b = document.querySelector(`[data-look="${look}"][data-v="${v}"]`);
       if (!b) throw new Error('设置页里没有外观按钮 ' + look + '=' + v);
       b.click();
-      await sleep(600);
+      await settle(600);
     };
     const w0 = window.innerWidth;
     await click('theme', 'dark');
@@ -799,7 +824,7 @@
     const s = await invoke('get_settings');
     if (s.theme !== 'light' || s.accent !== 'green' || s.font_size !== 'l') throw new Error('没存上：' + [s.theme, s.accent, s.font_size]);
     let w1 = window.innerWidth;
-    for (let i = 0; i < 10 && w1 >= w0; i++) { await sleep(200); w1 = window.innerWidth; }
+    for (let i = 0; i < 10 && w1 >= w0; i++) { await settle(200); w1 = window.innerWidth; }
     const zoomed = w1 < w0 ? `页面放大了（${w0}→${w1}）` : '页面宽度没变';
     await click('font_size', 'm');
     await click('accent', 'blue');
@@ -825,11 +850,11 @@
     if ((await invoke('get_settings')).hotkey_widget !== 'CommandOrControl+Alt+J') throw new Error('存失败了却改了设置');
     await invoke('save_settings', { s: { ...got, hotkey_main: '', hotkey_widget: '' } });
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(500);
+    await settle(500);
     return '显示成 ' + label;
   });
   // ---------- 0.16：未来 7 天、右键菜单、农历节假日、设置分页、历史周计划 ----------
-  const waitFor = async (fn, ms = 4000) => { for (let t = 0; t < ms / 100; t++) { const v = fn(); if (v) return v; await sleep(100); } return fn(); };
+  const waitFor = async (fn, ms = 4000) => { for (let t = 0; t < ms / 100; t++) { const v = fn(); if (v) return v; await settle(100); } return fn(); };
   await step('未来7天：一天一组，空的日子也列出来', async () => {
     const it = await invoke('add_item', { raw: '3天后上午10点 N7-TEST 跟进', onDate: null });
     const far = await invoke('add_item', { raw: '30天后上午10点 N7-FAR 跟进', onDate: null });
@@ -868,32 +893,32 @@
     if (!document.querySelector('.ctx-menu')) throw new Error('右键没有弹出菜单');
     // 改时间 → 明天 9:00
     menuBtn('改时间').click();
-    await sleep(100);
+    await settle(100);
     const sub = document.querySelector('.ctx-menu.ctx-sub');
     if (!sub) throw new Error('改时间没有子菜单');
     menuBtn('明天 9:00', sub).click();
     let got;
-    for (let t = 0; t < 20; t++) { got = (await items('all')).find((i) => i.id === it.id); if (got.due_at) break; await sleep(150); }
+    for (let t = 0; t < 20; t++) { got = (await items('all')).find((i) => i.id === it.id); if (got.due_at) break; await settle(150); }
     if (!got.due_at || !got.due_at.endsWith('09:00:00')) throw new Error('改时间没生效：' + got.due_at);
     // 设分类
     document.querySelector('#side .nav[data-view="all"]').click();
     await waitFor(rowOf);
     rc(rowOf().querySelector('.title'));
     menuBtn('设分类').click();
-    await sleep(100);
+    await settle(100);
     const cat = (await invoke('get_settings')).categories[1];
     menuBtn(cat, document.querySelector('.ctx-menu.ctx-sub')).click();
-    for (let t = 0; t < 20; t++) { got = (await items('all')).find((i) => i.id === it.id); if (got.category === cat) break; await sleep(150); }
+    for (let t = 0; t < 20; t++) { got = (await items('all')).find((i) => i.id === it.id); if (got.category === cat) break; await settle(150); }
     if (got.category !== cat) throw new Error('设分类没生效：' + got.category);
     // 删除要点两下
     await waitFor(rowOf);
-    await sleep(300);
+    await settle(300);
     rc(rowOf().querySelector('.title'));
     const del = menuBtn('删除');
     del.click();
     if (!document.querySelector('.ctx-menu')) throw new Error('点一下删除菜单就关了，没让确认');
     del.click();
-    await sleep(500);
+    await settle(500);
     if ((await items('all')).some((i) => i.id === it.id)) throw new Error('删除没生效');
     // 空白处右键不弹浏览器菜单
     const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
@@ -923,7 +948,7 @@
     if (!document.getElementById('list').textContent.includes('农历正月初一')) throw new Error('下面没写农历');
     state.calMonth = null; state.calSel = null;
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(400);
+    await settle(400);
     return res.join(' ');
   });
   await step('设置分页：一次只显示一页', async () => {
@@ -933,13 +958,13 @@
     const all = document.querySelectorAll('.settings section').length;
     const first = visible();
     document.querySelector('[data-set-tab="plan"]').click();
-    await sleep(100);
+    await settle(100);
     const mon = document.getElementById('s-plan-mon');
     if (!mon || !mon.offsetParent) throw new Error('点了「周计划」看不到周一提醒开关');
     if (document.getElementById('s-key').offsetParent) throw new Error('「周计划」页里还显示着 AI 设置');
     document.querySelector('[data-set-tab="ai"]').click();
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(400);
+    await settle(400);
     if (first >= all) throw new Error('所有设置还是排在一页');
     return `${all} 块分成 ${document.querySelectorAll('.set-tabs button').length || 7} 页`;
   });
@@ -958,13 +983,13 @@
     if (!document.getElementById('list').textContent.includes('HX-OLD')) throw new Error('没跳到那一周');
     await invoke('plan_delete', { id: oldIds[0] });
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(400);
+    await settle(400);
     return rows.length + ' 周';
   });
   await step('AI 洞察：标优先级、右键改优先级', async () => {
     const it = await invoke('add_item', { raw: '今天 23:30 前给 PX-QA 报价', onDate: null });
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(900);
+    await settle(900);
     const rowOf = () => document.querySelector(`#list .item[data-id="${it.id}"]`);
     if (!rowOf()) throw new Error('今天页没有这一条');
     const b = rowOf().querySelector('.prio');
@@ -973,11 +998,11 @@
     const pm = menu.find((e) => e.label && e.label.startsWith('优先级'));
     if (!pm || !pm.sub) throw new Error('右键菜单里没有「优先级」');
     await pm.sub.find((e) => e.label === '优先级低').fn();
-    await sleep(700);
+    await settle(700);
     const b2 = rowOf() && rowOf().querySelector('.prio');
     if (!b2 || !b2.classList.contains('p-low') || !b2.classList.contains('mine')) throw new Error('改成低以后没变：' + (b2 ? b2.className : '没有标'));
     await invoke('set_prio', { id: it.id, level: '' });
-    await sleep(500);
+    await settle(500);
     if (!rowOf().querySelector('.prio.p-high')) throw new Error('交给自动判断以后没回到高');
     await invoke('delete_item', { id: it.id });
     return b.title.slice(0, 40);
@@ -991,7 +1016,7 @@
       const day = (await items('next7')).find((i) => i.id === ids[0]).due_at.slice(0, 10);
       document.querySelector('#side .nav[data-view="next7"]').click();
       let card = null;
-      for (let i = 0; i < 10 && !card; i++) { await sleep(300); card = document.querySelector(`#list .adv.over[data-day="${day}"]`); }
+      for (let i = 0; i < 10 && !card; i++) { await settle(300); card = document.querySelector(`#list .adv.over[data-day="${day}"]`); }
       if (!card) throw new Error('排了 4 件（上限 2 件）没有超载提醒');
       const n = card.querySelectorAll('.ov-row').length;
       if (n < 2) throw new Error('建议挪的件数不对：' + n);
@@ -999,7 +1024,7 @@
       const onDay = async () => (await items('next7')).filter((i) => i.due_at.slice(0, 10) === day).length;
       const before = await onDay();
       card.querySelector('[data-act="ov-apply"]').click();
-      await sleep(900);
+      await settle(900);
       const moved = before - (await onDay());
       if (moved !== n) throw new Error(`建议挪 ${n} 件，挪走了 ${moved} 件`);
       if ((await invoke('advise_get')).overloads.some((o) => o.day === day && o.moves.length)) throw new Error('挪完了提醒还在');
@@ -1016,11 +1041,11 @@
     state.suggMore = true;
     document.querySelector('#side .nav[data-view="later"]').click();
     let row = null;
-    for (let i = 0; i < 10 && !row; i++) { await sleep(300); row = document.querySelector(`#list .sg-row[data-id="${it.id}"]`); }
+    for (let i = 0; i < 10 && !row; i++) { await settle(300); row = document.querySelector(`#list .sg-row[data-id="${it.id}"]`); }
     if (!row) throw new Error('待安排里没有给这条建议日子');
     const label = row.querySelector('.sg-d').textContent;
     row.querySelector('[data-act="sg-accept"]').click();
-    await sleep(1000);
+    await settle(1000);
     if ((await items('later')).some((i) => i.id === it.id)) throw new Error('接受以后还在待安排里');
     const got = (await items('all')).find((i) => i.id === it.id);
     if (!got || !got.due_at) throw new Error('接受以后没有时间');
@@ -1030,11 +1055,11 @@
   await step('AI 洞察：回顾页的本周洞察', async () => {
     document.querySelector('#side [data-view="review"]').click();
     let card = null;
-    for (let i = 0; i < 10 && !card; i++) { await sleep(300); card = document.querySelector('#list .adv-week'); }
+    for (let i = 0; i < 10 && !card; i++) { await settle(300); card = document.querySelector('#list .adv-week'); }
     if (!card) throw new Error('回顾页没有本周洞察');
     const a = await invoke('advise_get');
     document.querySelector('#side .nav[data-view="today"]').click();
-    await sleep(400);
+    await settle(400);
     return card.querySelectorAll('.wk-f').length + ' 条 · 超载 ' + a.overloads.length + ' · 建议 ' + a.sugg.length;
   });
   await step('list rendered', async () => {
