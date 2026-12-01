@@ -310,7 +310,7 @@ function renderHead() {
   let sub = '';
   let extra = '';
   if (state.query) { title = `搜索「${esc(state.query)}」`; }
-  else if (state.category) { title = `<i class="dot" style="--c:${catColor(catIndex(state.category))}"></i>${esc(state.category)}`; sub = '这个分类下没完成的待办'; }
+  else if (state.category) { title = `<i class="dot" style="--c:${catColor(catIndex(state.category))}"></i>${esc(state.category)}`; sub = '这个分类下没完成的待办，在下面记的会直接归到这里'; }
   else if (state.view === 'settings') { title = '设置'; }
   else if (state.view === 'calendar') { title = '日历'; }
   else if (state.view === 'review') { title = '回顾'; sub = '每天随手记一点，事情就不会漏'; }
@@ -331,6 +331,7 @@ function renderHead() {
   if (state.view === 'today' && !state.query && !state.category && state.counts && state.todayLeft != null) extra = todayProgress(state.counts.done_today, state.todayLeft);
   headEl.innerHTML = `<h1>${title}</h1>${sub ? `<span class="sub">${sub}</span>` : ''}${extra}`;
   $('composer').classList.toggle('hidden', ['settings', 'done', 'review', 'plan'].includes(state.view) && !state.query);
+  setPlaceholder();
 }
 
 // 「今天」右上角：今天完成了几件、还剩几件
@@ -532,6 +533,7 @@ function cheerState() {
 
 function emptyState() {
   if (state.view === 'today' && !state.query && !state.category && state.counts && state.counts.done_today > 0) return cheerState();
+  if (state.category && !state.query) return `<div class="empty">${icon('layers')}<div class="t1">「${esc(state.category)}」下还没有待办</div><div>在上面记一条，会直接归到这个分类</div></div>`;
   const e = {
     today: ['sun', '今天没有要做的事', '在上面记一条，或在任何地方按快捷键随手记'],
     upcoming: ['upcoming', '还没有排了时间的待办', '记的时候说上时间，比如「下周三给 GB-LC 报价」'],
@@ -818,7 +820,8 @@ async function updatePreview() {
   if (!v) { previewEl.innerHTML = ''; return; }
   const kind = await invoke('input_intent', { raw: v });
   const html = kind === 'new'
-    ? previewText(await invoke('preview_item', { raw: v, onDate: state.view === 'calendar' ? state.calSel : null }))
+    ? previewText(await invoke('preview_item', { raw: v, onDate: state.view === 'calendar' ? state.calSel : null })) +
+      (state.category && !state.query ? `<span class="pv-cat"><i class="dot" style="--c:${catColor(catIndex(state.category))}"></i>归到「${esc(state.category)}」</span>` : '')
     : intentPreview(kind);
   if (quick.value.trim() === v) previewEl.innerHTML = html;
 }
@@ -881,7 +884,7 @@ async function addNew(v) {
   nextExample();
   const before = state.stats;
   try {
-    const it = await invoke('add_item', { raw: v, onDate: state.view === 'calendar' ? state.calSel : null });
+    const it = await invoke('add_item', { raw: v, onDate: state.view === 'calendar' ? state.calSel : null, category: state.category || null });
     await showNewItem(it, before);
   } catch (err) {
     quick.value = v;
@@ -908,9 +911,13 @@ async function revealItem(it) {
 async function showNewItem(it, before) {
   const tv = targetView(it);
   const from = $('composer').getBoundingClientRect();
-  flyToNav(it.title, from, `.nav[data-view="${tv}"]`);
+  // 在某个分类下记的：留在这个分类里，不跳走
+  const inCat = state.category && it.category === state.category && !state.query;
+  if (!inCat) flyToNav(it.title, from, `.nav[data-view="${tv}"]`);
   state.flashId = it.id;
-  if (state.view === 'calendar' && it.due_at && it.kind !== 'none') {
+  if (inCat) {
+    // 留在原地
+  } else if (state.view === 'calendar' && it.due_at && it.kind !== 'none') {
     const d = parseDt(it.due_at);
     state.calSel = ymd(d);
     state.calMonth = new Date(d.getFullYear(), d.getMonth(), 1);
@@ -921,7 +928,7 @@ async function showNewItem(it, before) {
     $('search').value = '';
   }
   await refresh();
-  const msg = `已记到「${VIEW_NAMES[tv]}」${it.kind !== 'none' && it.due_at ? ' · ' + fmtWhen(it) : ''}`;
+  const msg = `已记到「${inCat ? it.category : VIEW_NAMES[tv]}」${it.kind !== 'none' && it.due_at ? ' · ' + fmtWhen(it) : ''}`;
   const cheer = recordCheer(before, state.stats);
   toast(cheer ? cheer.text : msg, false, cheer ? { icon: cheer.icon } : {});
   setTimeout(() => { if (state.flashId === it.id) state.flashId = null; }, 2200);
@@ -953,7 +960,13 @@ const EXAMPLES = [
 let exampleIdx = 0;
 function nextExample() {
   exampleIdx = (exampleIdx + 1) % EXAMPLES.length;
-  quick.placeholder = EXAMPLES[exampleIdx];
+  setPlaceholder();
+}
+// 在某个分类下：提示记的会归到这个分类
+function setPlaceholder() {
+  quick.placeholder = state.category && !state.query
+    ? `记到「${state.category}」，比如：${EXAMPLES[exampleIdx % 5].replace(/^记一条，比如：/, '')}`
+    : EXAMPLES[exampleIdx];
 }
 
 let searchTimer;

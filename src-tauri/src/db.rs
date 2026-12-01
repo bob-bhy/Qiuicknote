@@ -178,6 +178,11 @@ pub fn insert(conn: &Connection, raw: &str, title: &str, plan: &Plan, now: Naive
     Ok(conn.last_insert_rowid())
 }
 
+pub fn set_category(conn: &Connection, id: i64, category: &str) -> rusqlite::Result<()> {
+    conn.execute("UPDATE items SET category = ?2 WHERE id = ?1", params![id, category])?;
+    Ok(())
+}
+
 pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Item>> {
     let mut v: Vec<Item> = conn.query_row("SELECT * FROM items WHERE id = ?1", [id], from_row).optional()?.into_iter().collect();
     fill_counts(conn, &mut v)?;

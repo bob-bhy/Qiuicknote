@@ -1062,6 +1062,28 @@
     await settle(400);
     return card.querySelectorAll('.wk-f').length + ' 条 · 超载 ' + a.overloads.length + ' · 建议 ' + a.sugg.length;
   });
+  await step('在分类下记一条 → 归到这个分类，不跳走', async () => {
+    const cat = (await invoke('get_settings')).categories[0];
+    if (!cat) return '没有分类，跳过';
+    document.querySelector(`#side .nav[data-cat="${cat}"]`).click();
+    await settle(500);
+    const q = document.getElementById('quick');
+    if (!q.placeholder.includes(cat)) throw new Error('输入框没提示会记到这个分类：' + q.placeholder);
+    q.value = '明天 CT-CAT 分类里记的';
+    press(q, 'Enter');
+    let el = null;
+    for (let i = 0; i < 10 && !el; i++) { await settle(300); el = [...document.querySelectorAll('#list .item')].find((e) => e.textContent.includes('CT-CAT')); }
+    const active = document.querySelector('#side .nav.active');
+    if (!active || active.dataset.cat !== cat) throw new Error('跳出了分类，当前：' + (active && active.textContent));
+    if (!el) throw new Error('分类列表里没有刚记的');
+    const id = Number(el.dataset.id);
+    const it = (await invoke('list_items', { view: 'all', category: cat, query: null })).find((i) => i.id === id);
+    if (!it || it.category !== cat) throw new Error('没归到分类：' + (it && it.category));
+    await invoke('delete_item', { id });
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await settle(400);
+    return cat;
+  });
   await step('list rendered', async () => {
     const n = document.querySelectorAll('#list .item').length;
     if (!n) throw new Error('列表没显示');
