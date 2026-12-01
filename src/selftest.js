@@ -69,6 +69,27 @@
     if (it.title !== 'AE-HPC 跟进报价') throw new Error('标题没改成：' + it.title);
     return it.title;
   });
+  await step('双击这一行空白处改标题', async () => {
+    let el = document.querySelector(`#list .item[data-id="${id}"]`);
+    // 双击在行的空白处（meta 那一行右边），不是标题上
+    el.querySelector('.body').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    let inp;
+    for (let i = 0; i < 15 && !(inp = document.querySelector('#list .title-input')); i++) await sleep(100);
+    if (!inp) throw new Error('双击后没有出现输入框');
+    inp.value = 'AE-HPC 跟进报价单';
+    press(inp, 'Enter');
+    await sleep(600);
+    let it = (await items('upcoming')).find((i) => i.id === id);
+    if (it.title !== 'AE-HPC 跟进报价单') throw new Error('标题没改成：' + it.title);
+    // 双击按钮不应该进入改标题
+    el = document.querySelector(`#list .item[data-id="${id}"]`);
+    el.querySelector('.acts [data-act="d-open"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await sleep(200);
+    if (document.querySelector('#list .title-input')) throw new Error('双击按钮也进了改标题');
+    await invoke('rename_item', { id, title: 'AE-HPC 跟进报价' });
+    await sleep(300);
+    return it.title;
+  });
   await step('toggle_pin', async () => {
     if (!(await invoke('toggle_pin', { id }))) throw new Error('没能置顶');
     if (!(await items('today')).some((i) => i.id === id)) throw new Error('置顶的没出现在今天');
@@ -684,7 +705,7 @@
     await invoke('delete_item', { id: it.id });
     return order;
   });
-  await step('桌面小窗：打开、记一条（有时间 / 没写时间都马上显示）、打勾、取消、换颜色、收成竖边、关掉', async () => {
+  await step('桌面小窗：打开、记一条（有时间 / 没写时间都马上显示）、直接改标题和时间、打勾、取消、换颜色、收成竖边、关掉', async () => {
     const { listen, emit } = window.__TAURI__.event;
     await invoke('widget_set', { on: true, top: true });
     await sleep(600);
@@ -699,7 +720,11 @@
     if (!res.ok) throw new Error(res.log.join(' | '));
     const done = (await items('done')).find((i) => i.id === res.id);
     if (!done) throw new Error('小窗里打勾了，但没有记成完成');
-    if (!(await items('later')).some((i) => i.id === res.id2)) throw new Error('小窗里没写时间的不在「待安排」里');
+    const it2 = (await items('upcoming')).find((i) => i.id === res.id2);
+    if (!it2) throw new Error('小窗里改了时间的不在「未来」里');
+    if (!it2.title.endsWith('改过了')) throw new Error('小窗里改的标题没存上：' + it2.title);
+    const tm = new Date(); tm.setDate(tm.getDate() + 1);
+    if (!it2.due_at || !it2.due_at.startsWith(ymd(tm) + ' 09:00')) throw new Error('小窗里改的时间不对：' + it2.due_at);
     const sz0 = await invoke('window_size', { label: 'widget' });
     await invoke('widget_fold', { fold: true });
     let sz1;

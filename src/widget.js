@@ -58,23 +58,121 @@ function applyWidgetLook(s) {
   for (const b of document.querySelectorAll('.wg-sw')) b.classList.toggle('on', b.dataset.c === c);
 }
 
+// 小窗里直接改：单击标题或双击这一行，就地改标题；下面一排可以顺手改时间
+let editId = null;
+const ITEMS = new Map();
+
+function quickDue() {
+  const n = new Date();
+  const at = (days, h) => { const d = new Date(n.getFullYear(), n.getMonth(), n.getDate() + days, h, 0); return `${ymd(d)}T${pad(h)}:00`; };
+  const monday = (8 - n.getDay()) % 7 || 7;
+  const list = [];
+  if (n.getHours() < 17) list.push(['今天 17:00', at(0, 17)]);
+  list.push(['明天 9:00', at(1, 9)], ['下周一 9:00', at(monday, 9)], ['不定时间', '']);
+  return list;
+}
+
 function rowHtml(it) {
+  ITEMS.set(it.id, it);
+  if (editId === it.id) {
+    return `<div class="wg-it editing ${it.done ? 'done' : ''}" data-id="${it.id}">
+      <button class="check" data-act="${it.done ? 'undone' : 'done'}" title="${it.done ? '取消打勾（还没做完）' : '做完了'}">${icon('check')}</button>
+      <div class="wg-ed">
+        <input class="wg-ti" value="${esc(it.title)}" maxlength="200" spellcheck="false" />
+        ${it.done ? '' : `<div class="wg-qt">${quickDue().map(([l, v]) => `<button class="mini" data-act="due" data-v="${v}">${l}</button>`).join('')}</div>`}
+        <div class="wg-tip">回车保存 · Esc 取消</div>
+      </div>
+    </div>`;
+  }
+  const acts = (it.done ? '' : `<button class="icon-btn xs" data-act="tomorrow" title="推到明天">${icon('arrowRight')}</button>`) +
+    `<button class="icon-btn xs" data-act="open" title="在随手记里打开（备注、子任务等）">${icon('external')}</button>`;
   if (it.done) {
-    return `<div class="wg-it done" data-id="${it.id}">
+    return `<div class="wg-it done" data-id="${it.id}" title="双击修改">
       <button class="check" data-act="undone" title="取消打勾（还没做完）">${icon('check')}</button>
-      <div class="wg-t" data-act="open" title="在随手记里打开">${esc(it.title)}</div>
+      <div class="wg-t" data-act="edit" title="点一下修改标题">${esc(it.title)}</div>
+      <span class="wg-acts">${acts}</span>
     </div>`;
   }
   const od = isOverdue(it);
   const w = whenText(it);
-  return `<div class="wg-it ${od ? 'overdue' : ''}" data-id="${it.id}">
+  return `<div class="wg-it ${od ? 'overdue' : ''}" data-id="${it.id}" title="双击修改">
     <button class="check" data-act="done" title="做完了">${icon('check')}</button>
-    <div class="wg-t" data-act="open" title="在随手记里打开">${esc(it.title)}</div>
+    <div class="wg-t" data-act="edit" title="点一下修改标题">${esc(it.title)}</div>
     <span class="wg-w ${od ? 'od' : ''} ${it.kind === 'none' || !it.due_at ? 'nt' : ''}">${esc(w)}</span>
+    <span class="wg-acts">${acts}</span>
   </div>`;
 }
 
+function startEdit(row) {
+  if (!row || row.classList.contains('completing') || row.classList.contains('reopening')) return;
+  const id = Number(row.dataset.id);
+  if (editId === id) return;
+  editId = id;
+  const it = ITEMS.get(id);
+  if (!it) { editId = null; return; }
+  const tmp = document.createElement('div');
+  tmp.innerHTML = rowHtml(it);
+  const nr = tmp.firstElementChild;
+  row.replaceWith(nr);
+  const ti = nr.querySelector('.wg-ti');
+  ti.focus();
+  ti.setSelectionRange(ti.value.length, ti.value.length);
+}
+
+// 保存标题（due 不是 undefined 时一起改时间）；cancel 只退出
+async function endEdit(cancel, due) {
+  if (editId === null) return;
+  const id = editId;
+  const row = listEl.querySelector(`.wg-it[data-id="${id}"]`);
+  const ti = row && row.querySelector('.wg-ti');
+  const it = ITEMS.get(id);
+  editId = null;
+  const v = ti ? ti.value.trim() : '';
+  try {
+    if (!cancel && it) {
+      const title = v || it.title;
+      if (due !== undefined) {
+        const kind = !due ? 'none' : it.kind === 'none' ? 'remind' : it.kind;
+        await invoke('update_item', { id, title, category: it.category, kind, dueAt: due || null, repeat: due ? null : '' });
+        flashMsg(`${icon('check')}<span>${due ? '改到 ' + esc(fmtWhen({ kind, due_at: due.replace('T', ' ') + ':00' })) : '已改成不定时间'}</span>`, 'ok');
+      } else if (v && v !== it.title) {
+        await invoke('rename_item', { id, title: v });
+        flashMsg(`${icon('check')}<span>改好了</span>`, 'ok');
+      }
+    }
+  } catch (e) {
+    flashMsg(esc('没改成：' + e), 'err');
+  }
+  await render();
+}
+
+listEl.addEventListener('keydown', (e) => {
+  if (!e.target.classList.contains('wg-ti')) return;
+  if (e.key === 'Escape') { e.preventDefault(); endEdit(true); }
+  else if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); endEdit(false); }
+});
+listEl.addEventListener('focusout', (e) => {
+  if (!e.target.classList.contains('wg-ti')) return;
+  // 点的是下面的改时间按钮：交给按钮
+  if (e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('.wg-qt')) return;
+  endEdit(false);
+});
+// 改时间的按钮：按下时别让输入框先失去焦点
+listEl.addEventListener('mousedown', (e) => {
+  if (e.target.closest('.wg-qt [data-act="due"]')) e.preventDefault();
+});
+// 双击这一行任何地方（勾和小按钮除外）都能改
+listEl.addEventListener('dblclick', (e) => {
+  if (e.target.closest('button, input')) return;
+  const row = e.target.closest('.wg-it');
+  if (!row || row.classList.contains('editing')) return;
+  window.getSelection().removeAllRanges();
+  startEdit(row);
+});
+
 async function render() {
+  // 正在改的时候不重画，免得输入的内容被冲掉；改完再画
+  if (editId !== null) return;
   const seq = ++renderSeq;
   const added = addedIds();
   const [items, upcoming, s] = await Promise.all([
@@ -82,7 +180,8 @@ async function render() {
     invoke('list_items', { view: 'upcoming', category: null, query: null }),
     invoke('get_settings'),
   ]);
-  if (seq !== renderSeq) return;
+  if (seq !== renderSeq || editId !== null) return;
+  ITEMS.clear();
   // 做完很久的、删掉的就不用再记着了
   const shown = new Set(items.map((i) => i.id));
   const keep = added.filter((id) => shown.has(id));
@@ -197,7 +296,15 @@ document.addEventListener('click', async (e) => {
   const act = t.dataset.act;
   if (act === 'done') return complete(t.closest('.wg-it'));
   if (act === 'undone') return uncomplete(t.closest('.wg-it'));
-  if (act === 'open') return invoke('open_item', { id: Number(t.closest('.wg-it').dataset.id) });
+  const row = t.closest('.wg-it');
+  if (act === 'open') return invoke('open_item', { id: Number(row.dataset.id) });
+  if (act === 'edit') return startEdit(row);
+  if (act === 'due') return endEdit(false, t.dataset.v);
+  if (act === 'tomorrow') {
+    row.classList.add('reopening');
+    try { await invoke('snooze_item', { id: Number(row.dataset.id), mode: 'tomorrow' }); flashMsg(`${icon('check')}<span>已推到明天</span>`, 'ok'); } catch (err) { flashMsg(esc(String(err)), 'err'); }
+    return render();
+  }
 });
 
 $('wg-pin').addEventListener('click', () => invoke('widget_set', { on: null, top: !onTop }));
@@ -285,6 +392,27 @@ listen('widget-selftest', async (e) => {
     const row2 = await findRow(p.find2, false);
     out.id2 = Number(row2.dataset.id);
     if (!row2.querySelector('.wg-w').textContent.includes('没定时间')) throw new Error('没写时间的没标「没定时间」');
+    // 直接在小窗里改：双击这一行 → 改标题回车保存
+    row = await findRow(p.find2, false);
+    row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    let ti = listEl.querySelector('.wg-ti');
+    if (!ti) throw new Error('双击后没出现输入框');
+    ti.value = p.find2 + ' 改过了';
+    ti.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    row = await findRow(p.find2 + ' 改过了', false);
+    // 单击标题 → 点「明天 9:00」改时间
+    row.querySelector('.wg-t').click();
+    ti = listEl.querySelector('.wg-ti');
+    if (!ti) throw new Error('单击标题没出现输入框');
+    const qb = [...listEl.querySelectorAll('.wg-qt [data-act="due"]')].find((b) => b.textContent.includes('明天'));
+    qb.click();
+    for (let i = 0; i < 25; i++) {
+      const r = [...listEl.querySelectorAll('.wg-it')].find((x) => x.textContent.includes(p.find2));
+      if (!listEl.querySelector('.wg-ti') && r && !r.querySelector('.wg-w').textContent.includes('没定时间')) break;
+      await sleep(200);
+    }
+    out.log.push('改后：' + [...listEl.querySelectorAll('.wg-it')].map((x) => x.textContent.replace(/\s+/g, ' ').trim()).find((t) => t.includes(p.find2)));
+    if (listEl.querySelector('.wg-ti')) throw new Error('改完输入框没关掉');
     // 打勾：留在小窗里，变成打了勾的（列表重画过，重新找这一行）
     row = await findRow(p.find, false);
     row.querySelector('[data-act="done"]').click();
