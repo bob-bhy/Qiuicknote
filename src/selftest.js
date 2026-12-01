@@ -846,6 +846,9 @@
     return 'next7=' + c.next7;
   });
   await step('右键菜单：改时间、设分类、删除', async () => {
+    // CI 上过了早上 9 点，简报等提醒窗口会弹出来抢焦点，主窗口失焦就会关掉菜单；这一步里先不因失焦关菜单
+    window.removeEventListener('blur', closeCtx);
+    try {
     const it = await invoke('add_item', { raw: '右键测试 RC-01', onDate: null });
     document.querySelector('#side .nav[data-view="later"]').click();
     const rowOf = () => document.querySelector(`#list .item[data-id="${it.id}"]`);
@@ -888,6 +891,9 @@
     document.getElementById('head').dispatchEvent(ev);
     if (!ev.defaultPrevented) throw new Error('空白处还会弹出浏览器菜单');
     return got.due_at + ' · ' + cat;
+    } finally {
+      window.addEventListener('blur', closeCtx);
+    }
   });
   await step('日历：农历、节气、节假日（休 / 班）', async () => {
     document.querySelector('#side .nav[data-view="calendar"]').click();
