@@ -1,4 +1,11 @@
-const { invoke } = window.__TAURI__.core;
+// 包一层：记下还有几个后台调用没回来（自检用它判断界面是不是已经画完，Mac 跑机慢，不能只靠固定等待）
+const invoke = (cmd, args) => {
+  window.__qnInflight = (window.__qnInflight || 0) + 1;
+  const p = window.__TAURI__.core.invoke(cmd, args);
+  const dec = () => { window.__qnInflight--; };
+  p.then(dec, dec);
+  return p;
+};
 const { listen } = window.__TAURI__.event;
 
 const VIEWS = [
@@ -74,16 +81,35 @@ function hasKey() {
 const catIndex = (c) => state.settings.categories.indexOf(c);
 
 // 底部提示气泡。opt.action = { label, fn } 时多一个按钮（比如「撤销」），opt.icon 换图标
+// 鼠标停在气泡上时不自动消失（来得及点「撤销」）；消失时淡出，不是一下子没了
 let toastTimer;
 let toastAction = null;
+let toastMs = 0;
 function toast(text, err = false, opt = {}) {
   const t = $('toast');
   t.className = 'toast' + (err ? ' err' : '') + (opt.icon ? ' ' + opt.icon : '');
   t.innerHTML = icon(err ? 'bell' : opt.icon || 'check') + `<span>${esc(text)}</span>` +
     (opt.action ? `<button class="toast-btn">${esc(opt.action.label)}</button>` : '');
   toastAction = opt.action || null;
+  toastMs = err ? 4000 : opt.action ? 5000 : 2600;
+  armToast();
+}
+function armToast() {
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.classList.add('hidden'); toastAction = null; }, err ? 4000 : opt.action ? 5000 : 2600);
+  toastTimer = setTimeout(() => {
+    const t = $('toast');
+    if (t.matches(':hover')) return armToast();
+    hideToast();
+  }, toastMs);
+}
+function hideToast() {
+  const t = $('toast');
+  clearTimeout(toastTimer);
+  toastAction = null;
+  if (t.classList.contains('hidden') || t.classList.contains('leaving')) return;
+  if (reduceMotion()) return t.classList.add('hidden');
+  t.classList.add('leaving');
+  setTimeout(() => { if (t.classList.contains('leaving')) t.className = 'toast hidden'; }, 160);
 }
 $('toast').addEventListener('click', async (e) => {
   if (!e.target.closest('.toast-btn') || !toastAction) return;
@@ -190,7 +216,15 @@ async function renderSide() {
   h += '<div class="spacer"></div>';
   h += streakCard(state.stats);
   h += `<div class="nav ${isActive('settings')}" data-view="settings">${icon('settings')}<span class="label">设置</span></div>`;
+  // 选中的那一项换了：底下的白色块从原来的位置滑过来，而不是一下子跳过去
+  const prev = sideEl.querySelector('.nav.active');
+  const prevTop = prev ? prev.offsetTop : null;
   sideEl.innerHTML = h;
+  const cur = sideEl.querySelector('.nav.active');
+  if (cur && prevTop !== null && cur.offsetTop !== prevTop && !reduceMotion()) {
+    cur.style.setProperty('--slide', `${prevTop - cur.offsetTop}px`);
+    cur.classList.add('slide');
+  }
   const ci = sideEl.querySelector('.cat-input');
   if (ci) { ci.focus(); ci.select(); }
 }
@@ -207,7 +241,15 @@ function go(view, category = '') {
   draft = null;
   draftProvider = null;
   $('scroll').scrollTop = 0;
-  return refresh();
+  return refresh().then(enterView);
+}
+
+// 换了页面：标题和内容轻轻浮上来（很短，不让人等）
+function enterView() {
+  if (reduceMotion()) return;
+  const opt = { duration: 220, easing: 'cubic-bezier(.16, 1, .3, 1)' };
+  $('head').animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], opt);
+  listEl.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { ...opt, duration: 280 });
 }
 
 sideEl.addEventListener('click', async (e) => {
@@ -551,7 +593,20 @@ async function renderList() {
   afterRender();
 }
 
+// 刚打开的「改时间」「详情」面板：展开一下；之后列表刷新重画时不再重复播放
+let openPanels = new Set();
+function revealPanels() {
+  const now = new Set();
+  listEl.querySelectorAll('.item[data-id] .edit, .item[data-id] .detail').forEach((p) => {
+    const key = (p.classList.contains('edit') ? 'e' : 'd') + p.closest('.item').dataset.id;
+    now.add(key);
+    if (!openPanels.has(key)) p.classList.add('reveal');
+  });
+  openPanels = now;
+}
+
 function afterRender() {
+  revealPanels();
   afterDetailRender();
   animateRings(listEl);
   const ti = listEl.querySelector('.title-input');
@@ -586,7 +641,8 @@ document.querySelector('.page').addEventListener('click', async (e) => {
     const m = state.calMonth;
     state.calMonth = new Date(m.getFullYear(), m.getMonth() + (act === 'cal-prev' ? -1 : 1), 1);
     renderHead();
-    return renderCalendar();
+    await renderCalendar();
+    return slideIn(listEl.querySelector('.cal'), act === 'cal-prev' ? -1 : 1);
   }
   if (act === 'cal-today') { state.calMonth = null; state.calSel = null; await renderCalendar(); return renderHead(); }
   if (act === 'cal-day') { state.calSel = btn.dataset.date; updatePreview(); return renderCalendar(); }
@@ -1270,7 +1326,14 @@ listEl.addEventListener('click', async (e) => {
     return;
   }
   const t = e.target.closest('button, [data-p]') || e.target;
-  if (t.dataset.setTab) { showSetTab(t.dataset.setTab); $('scroll').scrollTop = 0; return; }
+  if (t.dataset.setTab) {
+    const from = SET_TABS.findIndex(([k]) => k === (state.setTab || 'ai'));
+    const to = SET_TABS.findIndex(([k]) => k === t.dataset.setTab);
+    showSetTab(t.dataset.setTab);
+    $('scroll').scrollTop = 0;
+    if (from !== to) listEl.querySelectorAll('.settings section[data-tab]:not([hidden])').forEach((sec) => slideIn(sec, to > from ? 1 : -1));
+    return;
+  }
   if (t.dataset.look) {
     // 外观点了就生效：按钮先变，再让所有窗口跟着变
     t.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === t));

@@ -3,6 +3,15 @@
 
 const reduceMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+// 翻月份、翻周：新内容从翻的方向滑进来（dir = -1 往前翻，1 往后翻，0 只淡入）
+function slideIn(el, dir) {
+  if (!el || reduceMotion()) return;
+  el.animate(
+    [{ opacity: 0, transform: `translateX(${dir * 16}px)` }, { opacity: 1, transform: 'none' }],
+    { duration: 260, easing: 'cubic-bezier(.16, 1, .3, 1)' },
+  );
+}
+
 // 左边栏某一项的数字跳一下
 function bumpNav(sel) {
   const nav = sideEl.querySelector(sel);
@@ -48,7 +57,7 @@ function collapseRow(el) {
       { height: h + 'px', opacity: 1 },
       { height: '0px', opacity: 0, paddingTop: '0px', paddingBottom: '0px', borderTopWidth: '0px' },
     ],
-    { duration: 240, easing: 'ease-in', fill: 'forwards' },
+    { duration: 240, easing: 'cubic-bezier(.65, 0, .35, 1)', fill: 'forwards' },
   );
   return new Promise((r) => { a.onfinish = r; });
 }
