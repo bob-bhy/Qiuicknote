@@ -121,7 +121,8 @@ function startDrag() {
   document.body.classList.add('is-dragging', drag.kind === 'plan' ? 'drag-plan' : 'drag-item');
   const g = document.createElement('div');
   g.className = 'drag-ghost';
-  g.innerHTML = `${icon(drag.kind === 'plan' ? 'target' : 'check')}<span>${esc(dragLabel(drag.el).slice(0, 40))}</span>`;
+  const many = drag.kind === 'item' && state.multi.size > 1 && state.multi.has(drag.id) ? state.multi.size : 0;
+  g.innerHTML = `${icon(drag.kind === 'plan' ? 'target' : 'check')}<span>${esc(many ? `${many} 条待办` : dragLabel(drag.el).slice(0, 40))}</span>`;
   document.body.appendChild(g);
   drag.ghost = g;
   if (drag.kind === 'item') document.body.insertAdjacentHTML('beforeend', '<div class="drag-tip">拖到左边的「今天」「未来」「待安排」、某个分类，或日历上的一天</div>');
@@ -213,6 +214,15 @@ document.addEventListener('click', (e) => {
 }, true);
 
 async function dropItem(id, t) {
+  // 拖的是多选里的一条：选中的一起挪
+  if (state.multi.size > 1 && state.multi.has(id)) {
+    const ids = [...state.multi];
+    clearMulti();
+    if (t.to === 'done') { const c = await invoke('bulk_complete', { ids }); return toast(`完成了 ${c} 条`); }
+    const c = await invoke('bulk_move', { ids, to: t.to });
+    if (t.el.matches('#side .nav')) bumpNav(t.el.dataset.cat !== undefined ? `.nav.cat[data-cat="${CSS.escape(t.el.dataset.cat)}"]` : `.nav[data-view="${t.el.dataset.view}"]`);
+    return toast(`${c} 条已放到${t.label}`);
+  }
   if (t.to === 'done') {
     const el = listEl.querySelector(`.item[data-id="${id}"]`);
     if (el) return completeItem(el, id);

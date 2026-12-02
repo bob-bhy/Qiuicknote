@@ -171,10 +171,11 @@ listEl.addEventListener('keydown', (e) => {
   if (e.isComposing || e.keyCode === 229) return;
   if (t.classList.contains('sub-input')) {
     if (e.key === 'Enter') { e.preventDefault(); addSubs(t, t.value).catch((err) => toast(String(err), true)); }
-    else if (e.key === 'Escape') { t.value = ''; t.blur(); }
+    // 有字：Esc 先清空；空的再按 Esc 就收起详情（交给 main.js）
+    else if (e.key === 'Escape' && t.value) { e.stopPropagation(); t.value = ''; }
   } else if (t.classList.contains('sub-edit')) {
     if (e.key === 'Enter') commitSubEdit(t, false);
-    else if (e.key === 'Escape') commitSubEdit(t, true);
+    else if (e.key === 'Escape') { e.stopPropagation(); commitSubEdit(t, true); }
   }
 });
 listEl.addEventListener('focusout', (e) => {

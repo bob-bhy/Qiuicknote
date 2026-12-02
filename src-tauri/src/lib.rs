@@ -14,6 +14,7 @@ mod repeat;
 mod search;
 mod settings;
 mod timeparse;
+mod trash;
 mod update;
 mod voice;
 mod wrapup;
@@ -2304,6 +2305,15 @@ fn rename_category(app: AppHandle, old: String, new: String) -> R<Vec<String>> {
         Ok(())
     })?;
     {
+        // 自己挑的颜色跟着新名字走
+        let st = app.state::<AppState>();
+        let mut s = st.settings.lock().unwrap();
+        if let Some(c) = s.cat_colors.remove(&old) {
+            s.cat_colors.insert(new.clone(), c);
+            settings::save(&st.settings_path, &s)?;
+        }
+    }
+    {
         let st = app.state::<AppState>();
         let db = st.db.lock().unwrap();
         db::rename_category(&db, &old, &new).map_err(es)?;
@@ -2617,52 +2627,56 @@ fn update_item(
 /// 原来有时刻的保留时刻（拖到今天而那个时刻已经过了，就今天 17:00，过了 16 点就一小时后）
 #[tauri::command]
 fn move_item(app: AppHandle, st: State<AppState>, id: i64, to: String) -> R<db::Item> {
-    let t = now();
     let item = {
         let db = st.db.lock().unwrap();
-        let it = db::get(&db, id).map_err(es)?.ok_or("这条待办已经不在了")?;
-        if let Some(cat) = to.strip_prefix("cat:") {
-            db.execute("UPDATE items SET category = ?2, ai_status = 'user' WHERE id = ?1", rusqlite::params![id, cat]).map_err(es)?;
-        } else {
-            let old = it.due_at.as_deref().and_then(parse_dt).filter(|_| it.kind != Kind::None);
-            let kind = if it.kind == Kind::None { Kind::Remind } else { it.kind };
-            let keep = |d: chrono::NaiveDate| {
-                d.and_time(old.map(|o| o.time()).unwrap_or_else(|| {
-                    chrono::NaiveTime::from_hms_opt(if kind == Kind::Deadline { 18 } else { 9 }, 0, 0).unwrap()
-                }))
-            };
-            let (kind, due) = match to.as_str() {
-                "later" => (Kind::None, None),
-                "today" => {
-                    let d = old.map(|o| t.date().and_time(o.time())).filter(|d| *d > t);
-                    let d = d.unwrap_or_else(|| if t.hour() < 16 { t.date().and_hms_opt(17, 0, 0).unwrap() } else { timeparse::snooze_hour(t) });
-                    (kind, Some(d))
-                }
-                "tomorrow" => (kind, Some(keep(t.date() + chrono::Duration::days(1)))),
-                x => {
-                    let d = x
-                        .strip_prefix("date:")
-                        .and_then(|v| chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d").ok())
-                        .ok_or("不认识要放到哪里")?;
-                    let due = keep(d);
-                    // 放到今天、而那个时刻已经过了：一小时后提醒
-                    let due = if due <= t && d == t.date() { timeparse::snooze_hour(t) } else { due };
-                    (kind, Some(due))
-                }
-            };
-            if due.map(|d| d.date() < t.date()).unwrap_or(false) {
-                return Err("不能放到已经过去的日子".into());
-            }
-            let plan = timeparse::plan_for(kind, due, t);
-            db::user_update(&db, id, &it.title, &it.category, &plan, t).map_err(es)?;
-            if kind == Kind::None {
-                db::set_repeat(&db, id, "").map_err(es)?;
-            }
-        }
+        move_one(&db, id, &to, now())?;
         db::get(&db, id).map_err(es)?.ok_or("这条待办已经不在了")?
     };
     emit_changed(&app);
     Ok(item)
+}
+
+fn move_one(db: &rusqlite::Connection, id: i64, to: &str, t: NaiveDateTime) -> R<()> {
+    let it = db::get(db, id).map_err(es)?.ok_or("这条待办已经不在了")?;
+    if let Some(cat) = to.strip_prefix("cat:") {
+        db.execute("UPDATE items SET category = ?2, ai_status = 'user' WHERE id = ?1", rusqlite::params![id, cat]).map_err(es)?;
+    } else {
+        let old = it.due_at.as_deref().and_then(parse_dt).filter(|_| it.kind != Kind::None);
+        let kind = if it.kind == Kind::None { Kind::Remind } else { it.kind };
+        let keep = |d: chrono::NaiveDate| {
+            d.and_time(old.map(|o| o.time()).unwrap_or_else(|| {
+                chrono::NaiveTime::from_hms_opt(if kind == Kind::Deadline { 18 } else { 9 }, 0, 0).unwrap()
+            }))
+        };
+        let (kind, due) = match to {
+            "later" => (Kind::None, None),
+            "today" => {
+                let d = old.map(|o| t.date().and_time(o.time())).filter(|d| *d > t);
+                let d = d.unwrap_or_else(|| if t.hour() < 16 { t.date().and_hms_opt(17, 0, 0).unwrap() } else { timeparse::snooze_hour(t) });
+                (kind, Some(d))
+            }
+            "tomorrow" => (kind, Some(keep(t.date() + chrono::Duration::days(1)))),
+            x => {
+                let d = x
+                    .strip_prefix("date:")
+                    .and_then(|v| chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d").ok())
+                    .ok_or("不认识要放到哪里")?;
+                let due = keep(d);
+                // 放到今天、而那个时刻已经过了：一小时后提醒
+                let due = if due <= t && d == t.date() { timeparse::snooze_hour(t) } else { due };
+                (kind, Some(due))
+            }
+        };
+        if due.map(|d| d.date() < t.date()).unwrap_or(false) {
+            return Err("不能放到已经过去的日子".into());
+        }
+        let plan = timeparse::plan_for(kind, due, t);
+        db::user_update(db, id, &it.title, &it.category, &plan, t).map_err(es)?;
+        if kind == Kind::None {
+            db::set_repeat(db, id, "").map_err(es)?;
+        }
+    }
+    Ok(())
 }
 
 /// 完成。重复的待办返回排好的下一次（界面上提示「下一次：…」）
@@ -2697,16 +2711,113 @@ fn reopen_item(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
     Ok(())
 }
 
+/// 删除，返回撤销用的编号（给 undo_delete）
 #[tauri::command]
-fn delete_item(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
+fn delete_item(app: AppHandle, st: State<AppState>, id: i64) -> R<u64> {
+    delete_items(app, st, vec![id])
+}
+
+/// 一次删好几条（多选、清空已完成），返回撤销用的编号
+#[tauri::command]
+fn delete_items(app: AppHandle, st: State<AppState>, ids: Vec<i64>) -> R<u64> {
+    let tok = {
+        let db = st.db.lock().unwrap();
+        trash::delete(&db, &st.data_dir, &ids).map_err(es)?
+    };
+    emit_changed(&app);
+    Ok(tok)
+}
+
+/// 清空已完成：全部删掉（可以撤销）。返回 (撤销编号, 删了几条)
+#[tauri::command]
+fn clear_done(app: AppHandle, st: State<AppState>) -> R<(u64, usize)> {
+    let (tok, n) = {
+        let db = st.db.lock().unwrap();
+        let ids: Vec<i64> = {
+            let mut q = db.prepare("SELECT id FROM items WHERE done = 1").map_err(es)?;
+            let v = q.query_map([], |r| r.get(0)).map_err(es)?.collect::<rusqlite::Result<Vec<i64>>>().map_err(es)?;
+            v
+        };
+        (trash::delete(&db, &st.data_dir, &ids).map_err(es)?, ids.len())
+    };
+    emit_changed(&app);
+    Ok((tok, n))
+}
+
+/// 撤销删除
+#[tauri::command]
+fn undo_delete(app: AppHandle, st: State<AppState>, token: u64) -> R<usize> {
+    let n = {
+        let db = st.db.lock().unwrap();
+        trash::restore(&db, &st.data_dir, token)?
+    };
+    emit_changed(&app);
+    Ok(n)
+}
+
+/// 多选后一起完成（重复的照样排好下一次）。返回完成了几条
+#[tauri::command]
+fn bulk_complete(app: AppHandle, st: State<AppState>, ids: Vec<i64>) -> R<usize> {
+    let mut n = 0;
     {
         let db = st.db.lock().unwrap();
-        db::delete(&db, id).map_err(es)?;
-        detail::delete_for_item(&db, &att_root(&st), id).map_err(es)?;
-        plan::on_item_deleted(&db, id).map_err(es)?;
+        let t = now();
+        for id in ids {
+            match db::get(&db, id).map_err(es)? {
+                Some(it) if !it.done => {}
+                _ => continue,
+            }
+            db::complete(&db, id, t).map_err(es)?;
+            plan::on_item_done(&db, id, t).map_err(es)?;
+            n += 1;
+        }
     }
     emit_changed(&app);
-    Ok(())
+    Ok(n)
+}
+
+/// 多选后一起恢复成没完成
+#[tauri::command]
+fn bulk_reopen(app: AppHandle, st: State<AppState>, ids: Vec<i64>) -> R<usize> {
+    let mut n = 0;
+    {
+        let db = st.db.lock().unwrap();
+        let t = now();
+        for id in ids {
+            let Some(it) = db::get(&db, id).map_err(es)? else { continue };
+            if !it.done {
+                continue;
+            }
+            let plan = timeparse::plan_for(it.kind, it.due_at.as_deref().and_then(parse_dt), t);
+            db::reopen(&db, id, plan.next_remind_at.map(|x| x.max(t))).map_err(es)?;
+            plan::on_item_reopen(&db, id).map_err(es)?;
+            n += 1;
+        }
+    }
+    emit_changed(&app);
+    Ok(n)
+}
+
+/// 多选后一起挪：to 和 move_item 一样（cat:分类 / today / tomorrow / later / date:YYYY-MM-DD）
+#[tauri::command]
+fn bulk_move(app: AppHandle, st: State<AppState>, ids: Vec<i64>, to: String) -> R<usize> {
+    let mut n = 0;
+    let mut err = None;
+    {
+        let db = st.db.lock().unwrap();
+        let t = now();
+        for id in ids {
+            match move_one(&db, id, &to, t) {
+                Ok(()) => n += 1,
+                Err(e) => err = Some(e),
+            }
+        }
+    }
+    emit_changed(&app);
+    match (n, err) {
+        (0, Some(e)) => Err(e),
+        _ => Ok(n),
+    }
 }
 
 /// mode: hour（1 小时后）/ min:N（N 分钟后）/ tomorrow（推到明天，9:00 提醒）/ at:YYYY-MM-DD HH:MM（到那时再提醒）
@@ -2796,9 +2907,39 @@ fn wrapup_act(app: AppHandle, st: State<AppState>, act: String) -> R<usize> {
 
 /// 外观：点了就生效，所有窗口一起变
 #[tauri::command]
-fn set_look(app: AppHandle, st: State<AppState>, theme: Option<String>, accent: Option<String>, font_size: Option<String>) -> R<()> {
+#[allow(clippy::too_many_arguments)]
+fn set_look(
+    app: AppHandle,
+    st: State<AppState>,
+    theme: Option<String>,
+    accent: Option<String>,
+    font_size: Option<String>,
+    prio_colors: Option<std::collections::BTreeMap<String, String>>,
+    prio_tint: Option<String>,
+    cat_color: Option<(String, String)>,
+) -> R<()> {
     {
         let mut s = st.settings.lock().unwrap();
+        if let Some(m) = prio_colors {
+            for (k, v) in m {
+                if !v.is_empty() && !settings::is_hex_color(&v) {
+                    return Err(format!("不认识的颜色：{v}"));
+                }
+                s.prio_colors.insert(k, v);
+            }
+        }
+        if let Some(v) = prio_tint {
+            s.prio_tint = v;
+        }
+        if let Some((cat, c)) = cat_color {
+            if c.is_empty() {
+                s.cat_colors.remove(&cat);
+            } else if settings::is_hex_color(&c) {
+                s.cat_colors.insert(cat, c);
+            } else {
+                return Err(format!("不认识的颜色：{c}"));
+            }
+        }
         if let Some(v) = theme {
             s.theme = v;
         }
@@ -2812,6 +2953,7 @@ fn set_look(app: AppHandle, st: State<AppState>, theme: Option<String>, accent: 
         // 不认识的值改回默认
         let fixed = settings::load(&st.settings_path);
         (s.theme, s.accent, s.font_size) = (fixed.theme, fixed.accent, fixed.font_size);
+        (s.prio_colors, s.prio_tint, s.cat_colors) = (fixed.prio_colors, fixed.prio_tint, fixed.cat_colors);
     }
     apply_look(&app);
     let _ = app.emit("settings-changed", ());
@@ -3025,6 +3167,9 @@ fn save_settings(app: AppHandle, st: State<AppState>, mut s: settings::Settings)
     s.theme = old.theme.clone();
     s.accent = old.accent.clone();
     s.font_size = old.font_size.clone();
+    s.prio_colors = old.prio_colors.clone();
+    s.prio_tint = old.prio_tint.clone();
+    s.cat_colors = old.cat_colors.clone();
     let autostart_changed = s.autostart != old.autostart;
     if (&s.hotkey, &s.hotkey_main, &s.hotkey_widget) != (&old.hotkey, &old.hotkey_main, &old.hotkey_widget) {
         if s.hotkey.trim().is_empty() {
@@ -3155,6 +3300,7 @@ pub fn run() {
             clip::start(clip_state.clone());
             let (hotkey, autostart, on_top) = (s.hotkey.clone(), s.autostart, s.main_on_top);
             let (hk_main, hk_widget) = (s.hotkey_main.clone(), s.hotkey_widget.clone());
+            trash::purge(&data_dir);
             app.manage(AppState {
                 db: Mutex::new(conn),
                 settings: Mutex::new(s),
@@ -3320,6 +3466,12 @@ pub fn run() {
             tray_hint,
             tray_hint_ok,
             list_items,
+            delete_items,
+            clear_done,
+            undo_delete,
+            bulk_complete,
+            bulk_reopen,
+            bulk_move,
             counts,
             update_item,
             complete_item,

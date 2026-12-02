@@ -1200,3 +1200,95 @@ body.reminder .wu-all .t { color: var(--ok); }
 .btn.primary:active:not(:disabled) { background: var(--accent-2); }
 /* 正在等 AI：图标慢慢呼吸，不闪 */
 @keyframes pulse { 50% { opacity: .4; } }
+
+/* ---------- 0.21.0 优先级整行底色、本月日历格、多选 ---------- */
+/* 底色：设置里挑的颜色按比例混进卡片底色，浅色、深色都不刺眼；浓淡三档 */
+:root { --pa: 7%; --pa-h: 11%; }
+:root[data-prio-tint="s"] { --pa: 4%; --pa-h: 8%; }
+:root[data-prio-tint="l"] { --pa: 12%; --pa-h: 16%; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --pa: 9%; --pa-h: 13%; }
+  :root:not([data-theme="light"])[data-prio-tint="s"] { --pa: 6%; --pa-h: 10%; }
+  :root:not([data-theme="light"])[data-prio-tint="l"] { --pa: 15%; --pa-h: 19%; }
+}
+:root[data-theme="dark"] { --pa: 9%; --pa-h: 13%; }
+:root[data-theme="dark"][data-prio-tint="s"] { --pa: 6%; --pa-h: 10%; }
+:root[data-theme="dark"][data-prio-tint="l"] { --pa: 15%; --pa-h: 19%; }
+.item.pr-high { --pc: var(--prio-high); }
+.item.pr-mid { --pc: var(--prio-mid); }
+.item.pr-low { --pc: var(--prio-low); }
+.item[class*="pr-"]:not(.sel):not(.multi) { background: color-mix(in srgb, var(--pc) var(--pa), var(--panel)); }
+.item[class*="pr-"]:not(.sel):not(.multi):hover { background: color-mix(in srgb, var(--pc) var(--pa-h), var(--panel)); }
+/* 标签跟着挑的颜色走 */
+.item[class*="pr-"] .prio { background: color-mix(in srgb, var(--pc) 18%, var(--panel)); color: color-mix(in srgb, var(--pc) 78%, var(--text)); }
+.item[class*="pr-"] .prio.mine { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pc) 60%, transparent); }
+
+/* 左栏：这个月的日历格 */
+.streak-card .st .mon { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.month-heat { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px 3px; }
+.mc, .mc.hc { display: grid; place-items: center; width: auto; height: 15px; border-radius: 4px; font-style: normal; font-size: 9.5px; line-height: 1;
+  color: var(--muted); font-variant-numeric: tabular-nums; background: var(--h0); }
+.mc.blank { background: none; }
+.mc.f { background: none; color: var(--faint); }
+.mc.l1 { background: var(--h1); color: #fff; }
+.mc.l2 { background: var(--h2); color: #fff; }
+.mc.l3 { background: var(--h3); color: #fff; }
+.mc.l4 { background: var(--h4); color: #fff; }
+.mc.today { outline: 1.5px solid var(--text-2); outline-offset: 1px; font-weight: 700; }
+.month-heat .mc[data-d]:hover { outline: 1.5px solid var(--accent); outline-offset: 1px; }
+
+/* 标题右边的「选择」「清空」 */
+.head-tools { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.head-tools .btn .ic { width: 15px; height: 15px; }
+.head-tools .btn.on { border-color: var(--accent); color: var(--accent-text); background: var(--accent-soft); }
+.btn.danger-soft { background: var(--danger-soft); border-color: transparent; color: var(--danger); box-shadow: none; }
+
+/* 多选：勾变成方形选择框，选中的整行淡淡的主题色 */
+.list.selmode .item { cursor: pointer; user-select: none; }
+.list.selmode .item .check { border-radius: 6px; background: var(--panel); border-color: var(--faint); color: transparent; }
+.list.selmode .item .acts { visibility: hidden; }
+.item.multi { background: color-mix(in srgb, var(--accent-soft) 85%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
+.item.multi:hover { background: var(--accent-soft); }
+.list .item.multi .check, .list.selmode .item.multi .check { border-radius: 6px; background: var(--accent); border-color: var(--accent); color: #fff; }
+.list.selmode .item.multi .check .ic path { stroke-dasharray: 30; stroke-dashoffset: 30; animation: drawCheck 200ms var(--ease-out) forwards; }
+
+/* 底部的多选条 */
+.bulk {
+  position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 45;
+  display: flex; align-items: center; gap: 2px; padding: 6px 6px 6px 14px; border-radius: 12px;
+  background: var(--panel); border: 1px solid var(--line-2); box-shadow: var(--shadow), 0 10px 30px rgba(16, 24, 40, .12);
+  white-space: nowrap; animation: bulkIn var(--dur-2) var(--ease-out);
+}
+@keyframes bulkIn { from { opacity: 0; transform: translate(-50%, 8px); } }
+.bulk .bn { font-size: 12.5px; color: var(--text-2); margin-right: 8px; min-width: 64px; }
+.bulk .bn b { color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.bulk .bk { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 9px; border: none; border-radius: 8px;
+  background: none; color: var(--text-2); font-size: 12.5px; transition: background var(--dur-1), color var(--dur-1); }
+.bulk .bk .ic { width: 15px; height: 15px; }
+.bulk .bk:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.bulk .bk:disabled { opacity: .4; cursor: default; }
+.bulk .bk.danger:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
+.bulk .bk.armed { color: #fff; background: var(--danger); }
+.bulk .bk.armed:hover { color: #fff; background: var(--danger); filter: brightness(1.05); }
+.bulk .bsep { width: 1px; height: 18px; background: var(--line-2); margin: 0 4px; }
+body.has-bulk .toast { bottom: 76px; }
+body.has-bulk .page { padding-bottom: 80px; }
+
+/* 设置：优先级和分类的颜色 */
+.color-rows { display: flex; flex-direction: column; gap: 10px; }
+.color-row { display: flex; align-items: center; gap: 10px; }
+.color-row > .lbl { width: 92px; flex-shrink: 0; display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.color-row > .lbl .dot { width: 8px; height: 8px; }
+.pick { display: flex; flex-wrap: wrap; gap: 5px; }
+.pick button { width: 20px; height: 20px; padding: 0; border-radius: 6px; border: none; background: var(--c); cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .08); transition: transform var(--dur-1) var(--ease-out); }
+.pick button:hover { transform: scale(1.12); }
+.pick button.on { box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px var(--c); }
+.pick button.none { background: var(--panel); box-shadow: inset 0 0 0 1px var(--line-2); position: relative; overflow: hidden; }
+.pick button.none::after { content: ""; position: absolute; left: -3px; right: -3px; top: 50%; height: 1.5px; background: var(--faint); transform: rotate(-45deg); }
+.pick button.none.on { box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px var(--text-2), inset 0 0 0 1px var(--line-2); }
+.pick button.dflt { width: auto; padding: 0 7px; font-size: 11.5px; color: var(--muted); background: var(--panel); box-shadow: inset 0 0 0 1px var(--line-2); }
+.pick button.dflt.on { color: var(--text); box-shadow: inset 0 0 0 1.5px var(--text-2); }
+.prio-sample { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.prio-sample .item { pointer-events: none; padding: 8px 12px; }
+.prio-sample .item .title { font-size: 13.5px; }

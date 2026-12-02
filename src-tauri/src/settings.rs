@@ -75,6 +75,25 @@ pub struct Settings {
     pub accent: String,
     /// 字号：s 小 / m 标准 / l 大 / xl 特大
     pub font_size: String,
+    /// 各优先级整行的底色（high / mid / low → #rrggbb，空的是不加底色）
+    pub prio_colors: BTreeMap<String, String>,
+    /// 底色浓淡：s 淡 / m 标准 / l 明显
+    pub prio_tint: String,
+    /// 自己挑的分类颜色（分类名 → #rrggbb）；没挑的按顺序用默认颜色
+    pub cat_colors: BTreeMap<String, String>,
+}
+
+/// 默认：高优先级淡红、中优先级淡琥珀，低的不加底色（重点一眼能看出来）
+pub fn default_prio_colors() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("high".into(), "#ef4444".into()),
+        ("mid".into(), "#f59e0b".into()),
+        ("low".into(), String::new()),
+    ])
+}
+
+pub fn is_hex_color(c: &str) -> bool {
+    c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|x| x.is_ascii_hexdigit())
 }
 
 /// 小窗能选的底色（空的是跟随浅色/深色）
@@ -149,6 +168,9 @@ impl Default for Settings {
             theme: "system".into(),
             accent: "blue".into(),
             font_size: "m".into(),
+            prio_colors: default_prio_colors(),
+            prio_tint: "m".into(),
+            cat_colors: BTreeMap::new(),
         }
     }
 }
@@ -193,6 +215,16 @@ pub fn load(path: &Path) -> Settings {
     if !["s", "m", "l", "xl"].contains(&s.font_size.as_str()) {
         s.font_size = "m".into();
     }
+    let defaults = default_prio_colors();
+    s.prio_colors.retain(|k, v| defaults.contains_key(k) && (v.is_empty() || is_hex_color(v)));
+    for (k, v) in defaults {
+        s.prio_colors.entry(k).or_insert(v);
+    }
+    if !["s", "m", "l"].contains(&s.prio_tint.as_str()) {
+        s.prio_tint = "m".into();
+    }
+    let cats = s.categories.clone();
+    s.cat_colors.retain(|k, v| cats.contains(k) && is_hex_color(v));
     if !WIDGET_COLORS.contains(&s.widget_color.as_str()) {
         s.widget_color = String::new();
     }
@@ -240,6 +272,9 @@ mod tests {
         assert!(s.wrapup_on && s.wrapup_time == "18:00" && !s.wrapup_weekend);
         assert_eq!((s.theme.as_str(), s.accent.as_str(), s.font_size.as_str()), ("system", "blue", "m"));
         assert!(s.hotkey_main.is_empty() && s.hotkey_widget.is_empty());
+        // 老设置文件没有底色：高、中有淡淡的底色，低的没有
+        assert_eq!(s.prio_colors["high"], "#ef4444");
+        assert!(s.prio_colors["low"].is_empty() && s.prio_tint == "m" && s.cat_colors.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
