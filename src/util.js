@@ -152,7 +152,7 @@ function targetView(it) {
   if (it.kind === 'none' || !it.due_at) return 'later';
   return parseDt(it.due_at) < startOfTomorrow() ? 'today' : 'upcoming';
 }
-const VIEW_NAMES = { today: '今天', next7: '未来7天', waiting: '等回复', upcoming: '未来', calendar: '日历', later: '待安排', all: '全部待办', done: '已完成', review: '回顾', plan: '本周计划' };
+const VIEW_NAMES = { today: '今天', next7: '未来7天', waiting: '等回复', upcoming: '未来', calendar: '日历', later: '待安排', all: '全部待办', done: '已完成', review: '回顾', plan: '本周计划', inbox: '收件箱', report: '日报周报' };
 
 // 分组标题：今天 / 明天 · 11月30日 周一 / 12月2日 周三
 function dayTitle(d) {

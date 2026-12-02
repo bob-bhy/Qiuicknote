@@ -10,6 +10,7 @@ const { listen } = window.__TAURI__.event;
 
 const VIEWS = [
   ['today', '今天', 'sun'],
+  ['inbox', '收件箱', 'sparkle'],
   ['next7', '未来7天', 'week7'],
   ['waiting', '等回复', 'hourglass'],
   ['plan', '本周计划', 'target'],
@@ -29,6 +30,7 @@ const SUBTITLE = {
   upcoming: () => '明天及以后定了时间的待办，按日期排好',
   later: () => '还没定时间的待办都在这里，想好时间再设置',
   waiting: () => '自己这边做完了、在等客户或其他部门的事。不占今天，到了那天自动回到今天',
+  inbox: () => '一大段话、客户邮件、聊天记录贴进来，拆成一条条待办',
   all: () => '所有没完成的待办',
   done: () => '最近完成的事',
 };
@@ -61,7 +63,7 @@ const state = {
   catEdit: null, catAdding: false, catConfirmDel: null,
   update: null, updating: false, updateMsg: '', hotkeyError: null,
   calMonth: null, calSel: null, models: {},
-  stats: null, heatMode: 'created', justCleared: false, todayLeft: null,
+  stats: null, heatMode: 'created', justCleared: false,
   planWeek: null, planData: null, planNew: null, planEdit: null, planRemind: null,
   // AI 助手：今日简报、起草周计划的面板
   brief: null, planDraft: null,
@@ -72,6 +74,8 @@ const state = {
   multi: new Set(), multiAnchor: null, selectMode: false, bulkArmed: null, clearArmed: false,
   // 0.22：按日期筛选（today / tomorrow / after / week / nextweek / overdue / later / d:YYYY-MM-DD），null 是全部
   dayFilter: null,
+  // 0.24：「今天」页上点了哪个数（must / follow / wait / done），null 是全部
+  todayGroup: null,
 };
 const $ = (id) => document.getElementById(id);
 const listEl = $('list');
@@ -265,6 +269,7 @@ function go(view, category = '') {
   clearMulti(false);
   state.clearArmed = false;
   state.dayFilter = null;
+  state.todayGroup = null;
   if (view === 'plan') state.planWeek = null;
   $('search').value = '';
   draft = null;
@@ -342,7 +347,8 @@ function renderHead() {
   else if (state.category) { title = `<i class="dot" style="--c:${catColor(catIndex(state.category))}"></i>${esc(state.category)}`; sub = '这个分类下没完成的待办，在下面记的会直接归到这里'; }
   else if (state.view === 'settings') { title = '设置'; }
   else if (state.view === 'calendar') { title = '日历'; }
-  else if (state.view === 'review') { title = '回顾'; sub = '每天随手记一点，事情就不会漏'; }
+  else if (state.view === 'review') { title = '回顾'; sub = '每天随手记一点，事情就不会漏'; extra = `<div class="spacer"></div><button class="btn sm" data-act="open-report" data-kind="week">${icon('note')}写周报</button>`; }
+  else if (state.view === 'report') ({ title, sub, extra } = reportHead());
   else if (state.view === 'plan') {
     const wk = state.planData && (state.planWeek ? state.planData.week === state.planWeek : state.planData.current) ? state.planData : null;
     title = planTitle(wk);
@@ -357,24 +363,13 @@ function renderHead() {
       <button class="icon-btn" data-act="cal-prev" title="上个月">${icon('chevronLeft')}</button>
       <button class="icon-btn" data-act="cal-next" title="下个月">${icon('chevronRight')}</button></div>`;
   }
-  if (state.view === 'today' && !state.query && !state.category && state.counts && state.todayLeft != null) extra = todayProgress(state.counts.done_today, state.todayLeft);
-  if (canMulti()) extra += headTools();
+  const todayHead = state.view === 'today' && !state.query && !state.category;
+  if (todayHead) extra = `<button class="btn sm" data-act="open-report" data-kind="day" title="按今天完成的、跟进的、在等的、明天要做的，写一份日报">${icon('note')}写日报</button>`;
+  if (canMulti()) extra = todayHead ? headTools() + extra : extra + headTools();
+  else if (todayHead) extra = '<div class="spacer"></div>' + extra;
   headEl.innerHTML = `<h1>${title}</h1>${sub ? `<span class="sub">${sub}</span>` : ''}${extra}`;
-  $('composer').classList.toggle('hidden', ['settings', 'done', 'review', 'plan', 'waiting'].includes(state.view) && !state.query);
+  $('composer').classList.toggle('hidden', ['settings', 'done', 'review', 'plan', 'waiting', 'inbox', 'report'].includes(state.view) && !state.query);
   setPlaceholder();
-}
-
-// 「今天」右上角：今天完成了几件、还剩几件
-// done：今天完成了几件；left：「今天」列表里还剩几件（含置顶）
-function todayProgress(done, left) {
-  const total = done + left;
-  if (!total) return '';
-  const p = done / total;
-  const L = 2 * Math.PI * 8;
-  const tipText = left ? `今天完成了 ${done} 件，还剩 ${left} 件` : `今天的 ${done} 件都完成了`;
-  return `<div class="spacer"></div><div class="progress" title="${tipText}">
-    <svg viewBox="0 0 20 20"><circle class="bg" cx="10" cy="10" r="8"/><circle class="fg" cx="10" cy="10" r="8" stroke-dasharray="${(p * L).toFixed(2)} ${L.toFixed(2)}"/></svg>
-    <span>已完成 <b>${done}</b>${left ? ` · 还剩 ${left}` : ' · 全部做完'}</span></div>`;
 }
 
 // ---------- 列表 ----------
@@ -583,18 +578,6 @@ async function ensureHolidays() {
   await loadHolidays();
 }
 
-function todayGroups(items) {
-  const today = ymd(new Date());
-  const pinned = items.filter((i) => i.pinned);
-  const overdue = items.filter((i) => !i.pinned && i.due_at && i.due_at.slice(0, 10) < today);
-  const rest = items.filter((i) => !pinned.includes(i) && !overdue.includes(i));
-  let h = '';
-  if (pinned.length) h += sec('置顶', pinned.length) + box(pinned);
-  if (overdue.length) h += sec('已过期', overdue.length, 'red') + box(overdue);
-  if (rest.length) h += (h ? sec('今天', rest.length) : '') + box(rest, true);
-  return h;
-}
-
 // 今天的事都做完了：打个勾，刚做完最后一件时撒点彩纸
 function cheerState() {
   const c = state.counts;
@@ -650,20 +633,18 @@ async function renderList() {
   if (state.view === 'calendar' && !state.query) return renderCalendar();
   if (state.view === 'review' && !state.query) return renderReview();
   if (state.view === 'plan' && !state.query) return renderPlan();
+  if (state.view === 'inbox' && !state.query) return renderInbox();
+  if (state.view === 'report' && !state.query) return renderReport();
   if (state.query) return renderSearch();
   const view = state.view;
   const items = await invoke('list_items', { view, category: state.category || null, query: state.query || null });
   await loadDetail(items);
   if (tok !== renderSeq) return;
-  if (view === 'today' && !state.category) {
-    state.todayLeft = items.length;
-    renderHead();
-  }
   let h = banners();
   const plain = !state.category;
   if (plain && ['today', 'next7', 'later'].includes(view)) await loadAdvise();
   if (tok !== renderSeq) return;
-  if (view === 'today' && plain) h += (await focusCard()) + overloadCards() + (await briefCard());
+  if (view === 'today' && plain) h += todayTiles(items) + (await focusCard()) + overloadCards() + (await briefCard());
   if (view === 'next7' && plain) h += overloadCards();
   if (view === 'later' && plain) h += suggCard();
   if (tok !== renderSeq) return;
@@ -674,9 +655,10 @@ async function renderList() {
     h += dayFilterBar(items);
     if (state.dayFilter) shown = items.filter((it) => dayMatch(it, state.dayFilter));
   }
-  if (!items.length && view !== 'next7') h += emptyState();
+  if (view === 'today' && plain && state.todayGroup) h += await todayList(shown);
+  else if (!items.length && view !== 'next7') h += emptyState();
   else if (!shown.length) h += dayEmpty();
-  else if (view === 'today' && !state.category) h += todayGroups(shown);
+  else if (view === 'today' && !state.category) h += await todayList(shown);
   else if (view === 'next7') h += next7Groups(shown);
   else if (view === 'waiting' && !state.category) h += waitingGroups(shown);
   else if ((view === 'upcoming' || view === 'all') && !state.query) h += byDay(shown);
@@ -725,6 +707,9 @@ async function refresh() {
   const pin = listEl.querySelector('.plan-input');
   if (state.view === 'plan' && (state.planRemind !== null || (pin && pin.value.trim()))) return;
   if (state.view === 'settings' && listEl.querySelector('.settings')) return;
+  // 收件箱里正在拆、正在改的，日报里改过的，不刷新
+  if (state.view === 'inbox' && listEl.querySelector('.inbox')) return;
+  if (state.view === 'report' && (state.report.edited !== null || state.report.busy)) return;
   await renderList();
 }
 
@@ -754,6 +739,33 @@ document.querySelector('.page').addEventListener('click', async (e) => {
     await renderList();
     if (!reduceMotion()) listEl.querySelectorAll('.box, .sec:not(.pick.on)').forEach((el) => el.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], { duration: 200, easing: 'cubic-bezier(.16, 1, .3, 1)' }));
     return;
+  }
+  if (act === 'tgroup') {
+    const g = btn.dataset.g || null;
+    state.todayGroup = state.todayGroup === g ? null : g;
+    clearMulti(false);
+    await renderList();
+    if (!reduceMotion()) listEl.querySelectorAll('.box, .sec, .empty').forEach((el) => el.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], { duration: 200, easing: 'cubic-bezier(.16, 1, .3, 1)' }));
+    return;
+  }
+  if (act === 'top-done' || act === 'top-open') {
+    try { await topAction(act, btn); } catch (err) { toast(String(err), true); renderList(); }
+    return;
+  }
+  if (act.startsWith('ib-')) {
+    try { await inboxAction(act, btn); } catch (err) { toast(String(err), true); }
+    return;
+  }
+  if (act.startsWith('rp-')) {
+    try { await reportAction(act, btn); } catch (err) { toast(String(err), true); }
+    return;
+  }
+  if (act === 'open-report') return openReport(btn.dataset.kind || 'day');
+  if (act === 'to-inbox') {
+    const v = quick.value.trim();
+    quick.value = '';
+    previewEl.innerHTML = '';
+    return openInbox(v, true);
   }
   if (act.startsWith('focus-')) {
     try { await focusAction(act, btn); } catch (err) { toast(String(err), true); renderList(); }
@@ -936,7 +948,9 @@ async function updatePreview() {
     ? previewText({ ...(await invoke('preview_item', { raw: v, onDate: state.view === 'calendar' ? state.calSel : dayFilterDate() })), ...(state.category && !state.query ? { category: null } : {}) }) +
       (state.category && !state.query ? `<span class="pv-cat"><i class="dot" style="--c:${catColor(catIndex(state.category))}"></i>归到「${esc(state.category)}」</span>` : '')
     : intentPreview(kind);
-  if (quick.value.trim() === v) previewEl.innerHTML = html;
+  // 一大段、好几件事：提示去收件箱拆成多条
+  const multi = kind === 'new' && v.length >= 40 && (await invoke('inbox_looks_multi', { text: v }));
+  if (quick.value.trim() === v) previewEl.innerHTML = html + (multi ? `<button class="pv-multi" data-act="to-inbox" title="放进收件箱，拆成一条条待办">${icon('sparkle')}像是好几件事 · 拆成多条</button>` : '');
 }
 quick.addEventListener('input', () => { clearTimeout(pvTimer); pvTimer = setTimeout(updatePreview, 120); });
 
@@ -1094,7 +1108,7 @@ $('search').addEventListener('input', (e) => {
     const q = e.target.value.trim();
     if (q !== state.query) { state.searchScope = 'all'; state.searchMore = false; }
     state.query = q;
-    if (['settings', 'calendar', 'review', 'plan'].includes(state.view)) state.view = 'all';
+    if (['settings', 'calendar', 'review', 'plan', 'inbox', 'report'].includes(state.view)) state.view = 'all';
     state.editing = null;
     state.titleEdit = null;
     refresh();

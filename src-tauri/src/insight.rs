@@ -39,12 +39,16 @@ struct Open {
     pinned: bool,
     postponed: i64,
     sub_left: i64,
+    /// 0.24：在等谁回复、自己标的优先级
+    wait_on: String,
+    prio: String,
 }
 
 fn open_items(conn: &Connection) -> rusqlite::Result<Vec<Open>> {
     let mut st = conn.prepare(
         "SELECT id, title, raw, kind, due_at, pinned, postponed,
-                (SELECT COUNT(*) FROM subtasks s WHERE s.item_id = items.id AND s.done = 0)
+                (SELECT COUNT(*) FROM subtasks s WHERE s.item_id = items.id AND s.done = 0),
+                wait_on, prio
          FROM items WHERE done = 0",
     )?;
     let rows = st.query_map([], |r| {
@@ -57,6 +61,8 @@ fn open_items(conn: &Connection) -> rusqlite::Result<Vec<Open>> {
             pinned: r.get::<_, i64>(5)? != 0,
             postponed: r.get(6)?,
             sub_left: r.get(7)?,
+            wait_on: r.get(8)?,
+            prio: r.get(9)?,
         })
     })?;
     rows.collect()
@@ -96,6 +102,20 @@ fn score_item(i: &Open, now: NaiveDateTime, plan_codes: &[String]) -> Option<(i6
         if why.is_empty() {
             why = "你置顶的事".into();
         }
+    }
+    // 等的回复到日子了：去问一下
+    if !i.wait_on.is_empty() && i.due.map(|d| d.date() <= today).unwrap_or(false) {
+        s += 4;
+        why = format!("等{}回复到日子了，今天去问一下", i.wait_on);
+    }
+    // 自己标了高优先级的往前排
+    if i.prio == "high" {
+        s += 15;
+        if why.is_empty() || why.starts_with("今天") && why.ends_with("要做") {
+            why = format!("{why}{}你标了高优先级", if why.is_empty() { "" } else { "，" });
+        }
+    } else if i.prio == "low" {
+        s -= 10;
     }
     if i.postponed >= 3 {
         s += 12;

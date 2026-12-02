@@ -18,10 +18,11 @@ async function focusCard() {
     return `<div class="focus done"><div class="fc-h">${icon('award')}<b>今天最重要的一件做完了</b><span class="sp"></span>
       <button class="btn sm" data-act="focus-next">再挑一件</button></div>
       <div class="fc-t"><s>${esc(f.title)}</s></div>
-      <p class="fc-why">剩下的事都没那么急了${finished ? `，今天已经做完 ${finished + 1} 件重点` : ''}。</p></div>`;
+      <p class="fc-why">${(r.more || []).length ? '接下来可以做这几件' : `剩下的事都没那么急了${finished ? `，今天已经做完 ${finished + 1} 件重点` : ''}。`}</p>${topMore(r.more)}</div>`;
   }
   const isCode = !f.item_id;
-  return `<div class="focus" data-id="${f.item_id || ''}"><div class="fc-h">${icon('target')}<b>今日聚焦</b>${tag}<span class="sp"></span>
+  const n = 1 + (r.more || []).length;
+  return `<div class="focus" data-id="${f.item_id || ''}"><div class="fc-h">${icon('target')}<b>${n > 1 ? `今天最重要的 ${n} 件事` : '今日聚焦'}</b>${tag}<span class="sp"></span>
       <button class="icon-btn xs" data-act="focus-skip" title="这件今天不做，换一件">${icon('refresh')}</button></div>
     <div class="fc-row">
       <button class="fc-check" data-act="${isCode ? 'focus-follow' : 'focus-done'}" title="${isCode ? '记一条今天跟进' : '做完了'}">${icon(isCode ? 'plus' : 'check')}</button>
@@ -30,7 +31,8 @@ async function focusCard() {
     </div>
     <div class="fc-f">${isCode ? '<button class="btn sm primary" data-act="focus-follow">今天跟进</button>' : '<button class="btn sm primary" data-act="focus-done">做完了</button>'}
       <button class="btn sm ghost" data-act="focus-skip">换一件</button>
-      <span class="hint">先把这件做了，其他的都不急</span></div>
+      <span class="hint">${n > 1 ? '先做第一件' : '先把这件做了，其他的都不急'}</span></div>
+    ${topMore(r.more)}
   </div>`;
 }
 
