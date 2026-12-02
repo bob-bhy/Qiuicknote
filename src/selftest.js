@@ -522,6 +522,8 @@
     si.value = '问清楚数量';
     press(si, 'Enter');
     await settle(800);
+    // Mac 跑机慢：等列表画完、焦点回到新的输入框
+    await until(() => row() && document.activeElement === row().querySelector('.sub-input'));
     si = row().querySelector('.sub-input');
     if (document.activeElement !== si) throw new Error('回车后输入框没留着焦点');
     si.value = '找 H3C 拿底价';
@@ -1158,14 +1160,24 @@
     document.querySelector('#side .nav[data-view="all"]').click();
     const row = (id) => document.querySelector(`#list .item[data-id="${id}"]`);
     await until(() => ids.every(row));
+    // 刚记的三条会触发几次重画，等画完再点
+    await settle(600);
+    await until(() => ids.every(row));
     const ctrl = (el, extra = {}) => el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: !extra.shift, shiftKey: !!extra.shift }));
     ctrl(row(ids[0]).querySelector('.body'));
     ctrl(row(ids[2]).querySelector('.body'), { shift: true });
     if (!(await until(() => document.querySelector('.bulk')))) throw new Error('多选条没出来');
-    const n = document.querySelectorAll('#list .item.multi').length;
-    if (n < 3) throw new Error('Shift 连选没选上一段：' + n);
-    // 取消第三条，只完成前两条
-    ctrl(row(ids[2]).querySelector('.body'));
+    // Shift 连选：从第一条到第三条之间（按列表上的顺序）都要选上
+    const order = [...document.querySelectorAll('#list .item[data-id]')].map((e) => Number(e.dataset.id));
+    const [a, z] = [order.indexOf(ids[0]), order.indexOf(ids[2])].sort((x, y) => x - y);
+    const want = order.slice(a, z + 1);
+    const got = [...document.querySelectorAll('#list .item.multi')].map((e) => Number(e.dataset.id));
+    if (want.length < 2 || want.some((x) => !got.includes(x))) throw new Error(`Shift 连选没选上一段：选了 ${got} · 应该 ${want} · 列表 ${order.slice(0, 12)} · 本条 ${ids}`);
+    // 重新只选前两条，一起完成
+    clearMulti();
+    ctrl(row(ids[0]).querySelector('.body'));
+    ctrl(row(ids[1]).querySelector('.body'));
+    if (document.querySelectorAll('#list .item.multi').length !== 2) throw new Error('Ctrl 点选不对');
     document.querySelector('.bulk [data-bulk="done"]').click();
     let done = [];
     for (let i = 0; i < 20; i++) { done = (await items('done')).map((x) => x.id); if (done.includes(ids[0]) && done.includes(ids[1])) break; await settle(150); }
