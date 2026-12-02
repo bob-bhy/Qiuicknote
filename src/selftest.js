@@ -1343,7 +1343,7 @@
     const w = await invoke('add_item', { raw: '今天 23:50 TD-WAIT 付款', onDate: null });
     await invoke('wait_reply', { id: w.id, who: '财务', next: `${td} 00:01:00`, text: '' });
     document.querySelector('#side .nav[data-view="today"]').click();
-    const tiles = await until(() => document.querySelectorAll('#list .t-tiles .t-tile').length === 4 && [...document.querySelectorAll('#list .item')].some((e) => e.textContent.includes('TD-WAIT')));
+    const tiles = await until(() => document.querySelectorAll('#list .t-tiles .t-tile').length === 4 && [...document.querySelectorAll('#list .item')].some((e) => e.textContent.includes('TD-WAIT') && e.querySelector('.wait-chip')) && Number(document.querySelector('#list .t-tile[data-g="wait"] .tv').textContent) >= 1);
     if (!tiles) throw new Error('没有四个数，或者等回复到期的没回到今天');
     const num = (g) => Number(document.querySelector(`#list .t-tile[data-g="${g}"] .tv`).textContent);
     if (num('must') < 1 || num('follow') < 1 || num('wait') < 1) throw new Error(`数不对：必须做 ${num('must')} 要跟进 ${num('follow')} 等回复 ${num('wait')}`);
