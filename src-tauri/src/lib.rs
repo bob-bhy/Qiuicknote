@@ -503,7 +503,7 @@ fn spawn_ai(app: &AppHandle, id: i64) {
 
 async fn run_ai(app: AppHandle, id: i64) {
     let st = app.state::<AppState>();
-    let (raw, s, examples) = {
+    let (raw, s, examples, fixed_cat) = {
         let db = st.db.lock().unwrap();
         let Ok(Some(it)) = db::get(&db, id) else { return };
         if !matches!(it.ai_status.as_str(), "pending" | "failed" | "nokey") {
@@ -511,7 +511,9 @@ async fn run_ai(app: AppHandle, id: i64) {
         }
         let _ = db::mark_ai_attempt(&db, id, now());
         let ex = db::recent_corrections(&db, 10).unwrap_or_default();
-        (it.raw, st.settings.lock().unwrap().clone(), ex)
+        // 已经有分类（在某个分类下记的、或整理前手动改过）：保留，不让 AI 改
+        let fixed = (!it.category.is_empty()).then(|| it.category.clone());
+        (it.raw, st.settings.lock().unwrap().clone(), ex, fixed)
     };
     let cfgs = ai_cfgs(&s);
     if cfgs.is_empty() {
@@ -532,7 +534,11 @@ async fn run_ai(app: AppHandle, id: i64) {
                 let local = timeparse::parse(&raw, t);
                 let (parsed, confident) = if local.repeat.is_some() { (local, true) } else { (parsed, confident) };
                 let plan = timeparse::plan_with(&parsed, t, s.no_time_today);
-                let category = if s.categories.contains(&out.category) { out.category.clone() } else { String::new() };
+                let category = match &fixed_cat {
+                    Some(c) => c.clone(),
+                    None if s.categories.contains(&out.category) => out.category.clone(),
+                    None => String::new(),
+                };
                 let title = match out.title.trim() {
                     "" => raw.chars().take(40).collect(),
                     t => t.to_string(),
@@ -2135,8 +2141,9 @@ fn fake_mic() -> bool {
 // ---------- 给前端调用的命令 ----------
 
 /// on_date：在日历上选中某天时记的，原话没说日期就记在那天（YYYY-MM-DD）。
+/// category：在某个分类下记的，直接归到这个分类，AI 整理时不再改。
 #[tauri::command]
-async fn add_item(app: AppHandle, raw: String, on_date: Option<String>) -> R<db::Item> {
+async fn add_item(app: AppHandle, raw: String, on_date: Option<String>, category: Option<String>) -> R<db::Item> {
     let mut raw = raw.trim().to_string();
     if raw.is_empty() {
         return Err("内容是空的".into());
@@ -2147,7 +2154,11 @@ async fn add_item(app: AppHandle, raw: String, on_date: Option<String>) -> R<db:
             raw = format!("{}月{}日 {raw}", d.month(), d.day());
         }
     }
-    let no_time_today = app.state::<AppState>().settings.lock().unwrap().no_time_today;
+    let (no_time_today, category) = {
+        let s = app.state::<AppState>().settings.lock().unwrap().clone();
+        let c = category.map(|c| c.trim().to_string()).filter(|c| s.categories.contains(c));
+        (s.no_time_today, c)
+    };
     let parsed = timeparse::parse(&raw, t);
     let plan = timeparse::plan_with(&parsed, t, no_time_today);
     let title: String = raw.chars().take(40).collect();
@@ -2155,6 +2166,9 @@ async fn add_item(app: AppHandle, raw: String, on_date: Option<String>) -> R<db:
         let st = app.state::<AppState>();
         let db = st.db.lock().unwrap();
         let id = db::insert(&db, &raw, &title, &plan, t).map_err(es)?;
+        if let Some(c) = &category {
+            db::set_category(&db, id, c).map_err(es)?;
+        }
         if let Some(r) = &parsed.repeat {
             db::set_repeat(&db, id, r).map_err(es)?;
         }
