@@ -94,8 +94,33 @@ async function updatePreview() {
   if (!v) { pv.innerHTML = ''; return; }
   const kind = await invoke('input_intent', { raw: v });
   const html = kind === 'new' ? previewText(await invoke('preview_item', { raw: v, onDate: null })) : intentPreview(kind);
-  if (inp.value.trim() === v) pv.innerHTML = html;
+  // 0.24：一大段、好几件事 → 可以去收件箱拆成多条
+  const multi = kind === 'new' && v.length >= 40 && (await invoke('inbox_looks_multi', { text: v }));
+  if (inp.value.trim() !== v) return;
+  pv.innerHTML = html;
+  if (multi) setHint('像是好几件事 · Tab 拆成多条', 'ok');
+  else if (hint.textContent.startsWith('像是好几件事')) setHint('回车保存 · Esc 取消');
+  multiText = multi ? v : '';
 }
+let multiText = '';
+
+// 放进主窗口的收件箱拆开（AI 拆成多条，确认后保存）
+function toInbox(text) {
+  busy = true;
+  invoke('open_inbox', { text });
+  inp.value = '';
+  pv.innerHTML = '';
+  multiText = '';
+  hide();
+}
+
+// 粘贴了好几行（邮件、聊天记录）：直接放进收件箱拆开
+inp.addEventListener('paste', (e) => {
+  const text = (e.clipboardData || window.clipboardData).getData('text') || '';
+  if (text.split(/\r?\n/).filter((l) => l.trim()).length < 2) return;
+  e.preventDefault();
+  toInbox(text);
+});
 inp.addEventListener('input', () => {
   if (msgEl.textContent) showMsg('');
   clearTimeout(timer);
@@ -133,6 +158,7 @@ inp.addEventListener('keydown', async (e) => {
     return;
   }
   if (e.key === 'Escape') { hide(); return; }
+  if (e.key === 'Tab' && multiText && inp.value.trim() === multiText) { e.preventDefault(); toInbox(multiText); return; }
   if (mic.busy && e.key === 'Enter') { e.preventDefault(); return; }
   // 中文输入法选字时按的回车不算保存
   if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;

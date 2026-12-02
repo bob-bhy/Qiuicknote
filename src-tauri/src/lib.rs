@@ -9,9 +9,11 @@ mod detail;
 mod export;
 mod follow;
 mod holidays;
+mod inbox;
 mod insight;
 mod plan;
 mod repeat;
+mod report;
 mod search;
 mod settings;
 mod timeparse;
@@ -334,10 +336,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let widget_on = app.state::<AppState>().settings.lock().unwrap().widget_on;
     let widget = CheckMenuItem::with_id(app, "widget", "桌面小窗", true, widget_on, None::<&str>)?;
     let wrap = MenuItem::with_id(app, "wrapup", "下班收尾", true, None::<&str>)?;
+    let report = MenuItem::with_id(app, "report", "写日报", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出（退出后不再提醒）", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&status, &sep1, &capture, &open, &wrap, &widget, &auto, &sep2, &quit])?;
+    let menu = Menu::with_items(app, &[&status, &sep1, &capture, &open, &wrap, &report, &widget, &auto, &sep2, &quit])?;
     {
         let st = app.state::<AppState>();
         *st.tray_status.lock().unwrap() = Some(status);
@@ -353,6 +356,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "open" => show_main(app),
             "wrapup" => {
                 let _ = open_wrapup(app);
+            }
+            "report" => {
+                show_main(app);
+                let _ = app.emit_to("main", "open-view", "report");
             }
             "widget" => {
                 let on = !app.state::<AppState>().settings.lock().unwrap().widget_on;
@@ -1812,6 +1819,8 @@ struct FocusOut {
     done: bool,
     /// AI 正在挑，等一下会刷新
     making: bool,
+    /// 0.24：接下来最该做的（和聚焦的那件凑成「今天最重要的 3 件事」）
+    more: Vec<insight::Cand>,
 }
 
 static FOCUS_MAKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1870,7 +1879,19 @@ async fn focus_ai(app: &AppHandle, base: insight::Focus) -> bool {
 
 fn focus_out(db: &Connection, f: insight::Focus, facts: &assist::Facts, making: bool) -> R<FocusOut> {
     let done = insight::state(db, &f, facts).map_err(es)? == insight::State::Done;
-    Ok(FocusOut { focus: f, done, making })
+    // 聚焦的那件以外，再挑两件待办（聚焦的做完了或者没有，就挑三件）
+    let mut ex = f.exclude();
+    if !f.key.is_empty() {
+        ex.push(f.key.clone());
+    }
+    let n = if f.key.is_empty() || done { 3 } else { 2 };
+    let more = insight::candidates(db, facts, now(), &ex)
+        .map_err(es)?
+        .into_iter()
+        .filter(|c| c.item_id.is_some())
+        .take(n)
+        .collect();
+    Ok(FocusOut { focus: f, done, making, more })
 }
 
 /// 今天还没挑今日聚焦的话挑一件（9:00 的简报里会带上）
@@ -2295,6 +2316,130 @@ async fn add_item(app: AppHandle, raw: String, on_date: Option<String>, category
     emit_changed(&app);
     spawn_ai(&app, item.id);
     Ok(item)
+}
+
+// ---------- 0.24.0：AI 收件箱 ----------
+
+#[derive(Serialize)]
+struct InboxOut {
+    items: Vec<inbox::Draft>,
+    /// 是 AI 拆的
+    ai: bool,
+    /// 没用上 AI 的原因（没设置、调不通）
+    note: String,
+}
+
+/// 一大段话、邮件、聊天记录拆成一条条待办（还没保存，前端确认后再存）
+#[tauri::command]
+async fn inbox_split(app: AppHandle, text: String) -> R<InboxOut> {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Err("内容是空的".into());
+    }
+    let t = now();
+    let s = app.state::<AppState>().settings.lock().unwrap().clone();
+    let cfgs = ai_cfgs(&s);
+    let local = || inbox::split_local(&text, t, &s.categories, s.no_time_today);
+    if cfgs.is_empty() {
+        return Ok(InboxOut { items: local(), ai: false, note: "还没设置 AI，先按句子拆的".into() });
+    }
+    let (sys, user) = inbox::prompt(&text, t, &s.categories);
+    match ai::chat_any(&cfgs, &sys, &user, 0.2, 60).await {
+        Ok(reply) => match inbox::parse_ai(&reply, &text, t, &s.categories) {
+            Some(items) => Ok(InboxOut { items, ai: true, note: String::new() }),
+            None => Ok(InboxOut { items: local(), ai: false, note: "AI 没按格式回复，先按句子拆的".into() }),
+        },
+        Err(e) => {
+            eprintln!("AI 收件箱失败：{e}");
+            Ok(InboxOut { items: local(), ai: false, note: "AI 没调通，先按句子拆的".into() })
+        }
+    }
+}
+
+/// 输入框里粘了一大段：像不像好几件事
+#[tauri::command]
+fn inbox_looks_multi(text: String) -> bool {
+    inbox::looks_multi(&text)
+}
+
+/// 确认好的几条一次保存
+#[tauri::command]
+fn inbox_save(app: AppHandle, st: State<AppState>, items: Vec<inbox::Save>) -> R<Vec<i64>> {
+    let cats = st.settings.lock().unwrap().categories.clone();
+    let ids = {
+        let db = st.db.lock().unwrap();
+        inbox::save(&db, &items, &cats, now()).map_err(es)?
+    };
+    emit_changed(&app);
+    Ok(ids)
+}
+
+/// 从快捷键记录框里点「拆成多条」：打开主窗口的收件箱，带上这段话
+#[tauri::command]
+fn open_inbox(app: AppHandle, text: String) {
+    show_main(&app);
+    let _ = app.emit_to("main", "open-inbox", text);
+}
+
+// ---------- 0.24.0：日报、周报 ----------
+
+#[derive(Serialize)]
+struct ReportOut {
+    #[serde(flatten)]
+    report: report::Report,
+    /// AI 改写过的（没有就是空的）
+    ai_text: String,
+    ai_at: Option<String>,
+    /// AI 写完以后记录又变了
+    outdated: bool,
+}
+
+fn report_out(st: &AppState, kind: &str, date: Option<String>) -> R<ReportOut> {
+    let t = now();
+    let d = date.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()).unwrap_or(t.date());
+    let d = d.min(t.date());
+    let k = report::Kind::parse(kind);
+    let cats = st.settings.lock().unwrap().categories.clone();
+    let db = st.db.lock().unwrap();
+    let r = report::build(&db, k, d, &cats, t).map_err(es)?;
+    let ai = report::load_ai(&db, k, &r.date);
+    let outdated = ai.as_ref().map(|a| a.base != r.text).unwrap_or(false);
+    Ok(ReportOut {
+        ai_text: ai.as_ref().map(|a| a.text.clone()).unwrap_or_default(),
+        ai_at: ai.map(|a| a.at),
+        outdated,
+        report: r,
+    })
+}
+
+/// kind：day / week；date：哪一天（YYYY-MM-DD，不填是今天）
+#[tauri::command]
+fn report_get(st: State<AppState>, kind: String, date: Option<String>) -> R<ReportOut> {
+    report_out(&st, &kind, date)
+}
+
+/// 让 AI 改写得更通顺，存起来（切走再回来还在）
+#[tauri::command]
+async fn report_ai(app: AppHandle, kind: String, date: Option<String>) -> R<ReportOut> {
+    let st = app.state::<AppState>();
+    let base = report_out(&st, &kind, date.clone())?;
+    if base.report.empty {
+        return Err("这段时间还没有记录，没什么可写的".into());
+    }
+    let cfgs = ai_cfgs(&st.settings.lock().unwrap());
+    if cfgs.is_empty() {
+        return Err("还没设置 AI".into());
+    }
+    let k = report::Kind::parse(&kind);
+    let (sys, user) = report::prompt(k, &base.report.text);
+    let reply = ai::chat_any(&cfgs, &sys, &user, 0.3, 60).await?;
+    let text = report::clean_ai(&reply).ok_or("AI 没写出内容，再试一次")?;
+    {
+        let db = st.db.lock().unwrap();
+        let a = report::AiText { text, at: timeparse::fmt_dt(now()), base: base.report.text.clone() };
+        report::save_ai(&db, k, &base.report.date, &a).map_err(es)?;
+    }
+    report_out(&st, &kind, Some(base.report.date))
 }
 
 #[tauri::command]
@@ -3578,6 +3723,12 @@ pub fn run() {
             move_item,
             plan_move,
             focus_get,
+            inbox_split,
+            inbox_looks_multi,
+            inbox_save,
+            open_inbox,
+            report_get,
+            report_ai,
             focus_act,
             period_review,
             review_summarize,
