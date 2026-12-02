@@ -68,6 +68,8 @@ const state = {
   focus: null, revPeriod: null, revMore: false, revData: null, searchScope: 'all', searchMore: false, searchData: null,
   // 0.21：多选（批量完成、移动、删除）
   multi: new Set(), multiAnchor: null, selectMode: false, bulkArmed: null, clearArmed: false,
+  // 0.22：按日期筛选（today / tomorrow / after / week / nextweek / overdue / later / d:YYYY-MM-DD），null 是全部
+  dayFilter: null,
 };
 const $ = (id) => document.getElementById(id);
 const listEl = $('list');
@@ -260,6 +262,7 @@ function go(view, category = '') {
   state.planNew = state.planEdit = state.planRemind = null;
   clearMulti(false);
   state.clearArmed = false;
+  state.dayFilter = null;
   if (view === 'plan') state.planWeek = null;
   $('search').value = '';
   draft = null;
@@ -476,26 +479,74 @@ function editForm(it) {
 }
 
 const box = (items, timeOnly = false) => `<div class="box">${items.map((it) => row(it, timeOnly)).join('')}</div>`;
-const sec = (label, n, cls = '') => `<div class="sec ${cls}"><span>${esc(label)}</span><span class="n">${n}</span></div>`;
+const sec = (label, n, cls = '', f = '') => f
+  ? `<div class="sec ${cls} pick ${state.dayFilter === f ? 'on' : ''}" data-act="dayf" data-f="${f}" title="${state.dayFilter === f ? '点一下显示全部' : '只看这一组'}"><span>${esc(label)}</span><span class="n">${n}</span></div>`
+  : `<div class="sec ${cls}"><span>${esc(label)}</span><span class="n">${n}</span></div>`;
+
+// ---------- 按日期筛选 ----------
+const DAY_CHIPS = [['overdue', '已过期'], ['today', '今天'], ['tomorrow', '明天'], ['after', '后天'], ['week', '本周'], ['nextweek', '下周'], ['later', '待安排']];
+function dayOff(n) { const t = new Date(); return ymd(new Date(t.getFullYear(), t.getMonth(), t.getDate() + n)); }
+function dayMatch(it, f) {
+  const d = it.kind !== 'none' && it.due_at ? it.due_at.slice(0, 10) : null;
+  if (f === 'later') return !d;
+  if (!d) return false;
+  const wd = (new Date().getDay() + 6) % 7; // 周一是 0
+  switch (f) {
+    case 'overdue': return d < dayOff(0);
+    case 'today': return d === dayOff(0);
+    case 'tomorrow': return d === dayOff(1);
+    case 'after': return d === dayOff(2);
+    case 'week': return d >= dayOff(0) && d <= dayOff(6 - wd);
+    case 'nextweek': return d >= dayOff(7 - wd) && d <= dayOff(13 - wd);
+    default: return f.startsWith('d:') && d === f.slice(2);
+  }
+}
+// 筛的是某一天：在上面记的没写时间的，就排到这一天
+function dayFilterDate() {
+  const f = state.dayFilter;
+  if (!f || !canDayFilter()) return null;
+  return { today: dayOff(0), tomorrow: dayOff(1), after: dayOff(2) }[f] || (f.startsWith('d:') ? f.slice(2) : null);
+}
+function canDayFilter() {
+  return !state.query && ['upcoming', 'all', 'next7'].includes(state.view);
+}
+function dayFilterBar(items) {
+  const chips = state.view === 'next7' ? DAY_CHIPS.filter(([k]) => ['overdue', 'today', 'tomorrow', 'after'].includes(k)) : DAY_CHIPS;
+  const f = state.dayFilter;
+  let h = `<button class="dchip ${f ? '' : 'on'}" data-act="dayf" data-f="">全部<span class="n">${items.length}</span></button>`;
+  for (const [k, label] of chips) {
+    const n = items.filter((it) => dayMatch(it, k)).length;
+    if (!n && f !== k) continue;
+    h += `<button class="dchip ${f === k ? 'on' : ''}" data-act="dayf" data-f="${k}">${label}<span class="n">${n}</span></button>`;
+  }
+  if (f && f.startsWith('d:')) {
+    const n = items.filter((it) => dayMatch(it, f)).length;
+    h += `<button class="dchip on" data-act="dayf" data-f="" title="显示全部">${esc(dayTitle(parseDt(f.slice(2) + ' 00:00:00')))}<span class="n">${n}</span>${icon('x')}</button>`;
+  }
+  return `<div class="dayf">${h}</div>`;
+}
+function dayEmpty() {
+  return `<div class="empty small">${icon('calendar')}<div class="t1">这一天没有待办</div><div><a data-act="dayf" data-f="">显示全部</a></div></div>`;
+}
 
 // 按日期分组：已过期 → 各天 → 待安排
 function byDay(items) {
   const today = new Date();
   const groups = new Map();
   const rank = (it) => {
-    if (it.kind === 'none' || !it.due_at) return ['9999', '待安排', ''];
+    if (it.kind === 'none' || !it.due_at) return ['9999', '待安排', '', 'later'];
     const d = parseDt(it.due_at);
-    if (isOverdue(it) && ymd(d) !== ymd(today)) return ['0000', '已过期', 'red'];
-    return [ymd(d), dayTitle(d), ''];
+    if (isOverdue(it) && ymd(d) !== ymd(today)) return ['0000', '已过期', 'red', 'overdue'];
+    return [ymd(d), dayTitle(d), '', 'd:' + ymd(d)];
   };
   const sorted = items.slice().sort((a, b) => (a.due_at || '9999').localeCompare(b.due_at || '9999'));
   for (const it of sorted) {
-    const [key, label, cls] = rank(it);
-    if (!groups.has(key)) groups.set(key, { label, cls, items: [] });
+    const [key, label, cls, f] = rank(it);
+    if (!groups.has(key)) groups.set(key, { label, cls, f, items: [] });
     groups.get(key).items.push(it);
   }
   return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([key, g]) => sec(g.label, g.items.length, g.cls) + box(g.items, key !== '0000' && key !== '9999')).join('');
+    .map(([key, g]) => sec(g.label, g.items.length, g.cls, g.f) + box(g.items, key !== '0000' && key !== '9999')).join('');
 }
 
 // 未来 7 天：已过期的放最上面，然后今天起每天一组；没事的日子也列出来，一眼看出哪天空
@@ -504,16 +555,17 @@ function next7Groups(items) {
   const today = ymd(n);
   let h = '';
   const overdue = items.filter((i) => i.due_at.slice(0, 10) < today);
-  if (overdue.length) h += sec('已过期', overdue.length, 'red') + box(overdue);
+  if (overdue.length) h += sec('已过期', overdue.length, 'red', 'overdue') + box(overdue);
   for (let i = 0; i < 7; i++) {
     const d = new Date(n.getFullYear(), n.getMonth(), n.getDate() + i);
     const key = ymd(d);
     const list = items.filter((it) => it.due_at.slice(0, 10) === key);
+    if (state.dayFilter && !list.length) continue;
     const info = typeof dayInfo === 'function' ? dayInfo(d) : {};
     const tag = info.off ? ` · ${info.off}放假` : info.work ? ` · ${info.work}调休上班` : info.fest ? ` · ${info.festName}` : '';
     const wkend = (d.getDay() === 0 || d.getDay() === 6) && !info.work;
     const over = state.adv && state.adv.overloads.some((o) => o.day === key) ? ' · 排得有点满' : '';
-    h += `<div class="day7 ${list.length ? '' : 'empty7'} ${info.off || (wkend && !info.work) ? 'rest' : ''} ${over ? 'over7' : ''}" data-date="${key}">` + sec(dayTitle(d) + tag + over, list.length || '') +
+    h += `<div class="day7 ${list.length ? '' : 'empty7'} ${info.off || (wkend && !info.work) ? 'rest' : ''} ${over ? 'over7' : ''}" data-date="${key}">` + sec(dayTitle(d) + tag + over, list.length || '', '', 'd:' + key) +
       (list.length ? box(list, true) : `<div class="none7">没有安排${i ? '' : '，今天可以轻松点'}</div>`) + '</div>';
   }
   return h;
@@ -611,11 +663,17 @@ async function renderList() {
   if (tok !== renderSeq) return;
   if (view === 'next7' && !state.category) await ensureHolidays();
   if (tok !== renderSeq) return;
+  let shown = items;
+  if (canDayFilter() && items.length) {
+    h += dayFilterBar(items);
+    if (state.dayFilter) shown = items.filter((it) => dayMatch(it, state.dayFilter));
+  }
   if (!items.length && view !== 'next7') h += emptyState();
-  else if (view === 'today' && !state.category) h += todayGroups(items);
-  else if (view === 'next7') h += next7Groups(items);
-  else if ((view === 'upcoming' || view === 'all') && !state.query) h += byDay(items);
-  else h += box(items);
+  else if (!shown.length) h += dayEmpty();
+  else if (view === 'today' && !state.category) h += todayGroups(shown);
+  else if (view === 'next7') h += next7Groups(shown);
+  else if ((view === 'upcoming' || view === 'all') && !state.query) h += byDay(shown);
+  else h += box(shown);
   listEl.innerHTML = h;
   afterRender();
 }
@@ -675,6 +733,16 @@ document.querySelector('.page').addEventListener('click', async (e) => {
   if (act === 'cal-today') { state.calMonth = null; state.calSel = null; await renderCalendar(); return renderHead(); }
   if (act === 'cal-day') { state.calSel = btn.dataset.date; updatePreview(); return renderCalendar(); }
   if (act === 'heat-mode') { state.heatMode = btn.dataset.mode; return renderReview(); }
+  if (act === 'dayf') {
+    const f = btn.dataset.f || null;
+    state.dayFilter = state.dayFilter === f ? null : f;
+    clearMulti(false);
+    updatePreview();
+    setPlaceholder();
+    await renderList();
+    if (!reduceMotion()) listEl.querySelectorAll('.box, .sec:not(.pick.on)').forEach((el) => el.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], { duration: 200, easing: 'cubic-bezier(.16, 1, .3, 1)' }));
+    return;
+  }
   if (act.startsWith('focus-')) {
     try { await focusAction(act, btn); } catch (err) { toast(String(err), true); renderList(); }
     return;
@@ -847,7 +915,7 @@ async function updatePreview() {
   if (!v) { previewEl.innerHTML = ''; return; }
   const kind = await invoke('input_intent', { raw: v });
   const html = kind === 'new'
-    ? previewText(await invoke('preview_item', { raw: v, onDate: state.view === 'calendar' ? state.calSel : null })) +
+    ? previewText(await invoke('preview_item', { raw: v, onDate: state.view === 'calendar' ? state.calSel : dayFilterDate() })) +
       (state.category && !state.query ? `<span class="pv-cat"><i class="dot" style="--c:${catColor(catIndex(state.category))}"></i>归到「${esc(state.category)}」</span>` : '')
     : intentPreview(kind);
   if (quick.value.trim() === v) previewEl.innerHTML = html;
@@ -911,7 +979,7 @@ async function addNew(v) {
   nextExample();
   const before = state.stats;
   try {
-    const it = await invoke('add_item', { raw: v, onDate: state.view === 'calendar' ? state.calSel : null, category: state.category || null });
+    const it = await invoke('add_item', { raw: v, onDate: state.view === 'calendar' ? state.calSel : dayFilterDate(), category: state.category || null });
     await showNewItem(it, before);
   } catch (err) {
     quick.value = v;
@@ -991,6 +1059,11 @@ function nextExample() {
 }
 // 在某个分类下：提示记的会归到这个分类
 function setPlaceholder() {
+  const fd = dayFilterDate();
+  if (fd) {
+    quick.placeholder = `记到${dayTitle(parseDt(fd + ' 00:00:00')).split(' · ')[0]}${state.category ? `「${state.category}」` : ''}，没写日子的就排在这天`;
+    return;
+  }
   quick.placeholder = state.category && !state.query
     ? `记到「${state.category}」，比如：${EXAMPLES[exampleIdx % 5].replace(/^记一条，比如：/, '')}`
     : EXAMPLES[exampleIdx];
@@ -1165,6 +1238,7 @@ function renderSettings() {
       <div class="row" style="margin-top:14px"><label>提醒</label><div class="checks">
         <label class="switch-row"><input id="s-plan-mon" type="checkbox" ${draft.plan_monday ? 'checked' : ''} />周一 9:00 提醒我定本周计划（上周没做完的会自动带过来）</label>
         <label class="switch-row"><input id="s-plan-fri" type="checkbox" ${draft.plan_friday ? 'checked' : ''} />周五 17:00 提醒我回顾这一周</label>
+        <label class="switch-row"><input id="s-plan-sync" type="checkbox" ${draft.plan_sync ? 'checked' : ''} />分类和栏目名字对得上的（比如「待发货」「待付款」），本周有日期的待办自动同步进周计划，两边打勾一起变</label>
       </div></div>
     </section>
     <section data-tab="look">
@@ -1388,6 +1462,7 @@ function readDraft() {
   draft.no_time_today = listEl.querySelector('[name=s-notime]:checked').value === 'today';
   draft.plan_monday = $('s-plan-mon').checked;
   draft.plan_friday = $('s-plan-fri').checked;
+  draft.plan_sync = $('s-plan-sync').checked;
   draft.brief_on = $('s-brief').checked;
   draft.brief_time = $('s-brief-time').value || '10:00';
   draft.prio_on = $('s-prio').checked;

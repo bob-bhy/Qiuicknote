@@ -33,6 +33,8 @@ pub struct Settings {
     pub plan_monday: bool,
     /// 周五 17:00 提醒回顾这一周
     pub plan_friday: bool,
+    /// 分类和周计划栏目名字对得上的（待发货、待付款…），本周有日期的待办自动同步进去
+    pub plan_sync: bool,
     /// 每天早上弹出今日简报和 AI 洞察
     pub brief_on: bool,
     /// 几点弹，「10:00」
@@ -147,6 +149,7 @@ impl Default for Settings {
             plan_sections: default_plan_sections(),
             plan_monday: true,
             plan_friday: true,
+            plan_sync: true,
             brief_on: true,
             brief_time: "10:00".into(),
             prio_on: true,

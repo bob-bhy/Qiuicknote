@@ -1219,6 +1219,69 @@
     await settle(400);
     return `清空 ${before} 条后恢复`;
   });
+  // ---------- 0.22.0：按日期筛选、分类自动同步进周计划 ----------
+  await step('按日期筛选：只看明天 / 点分组标题只看这一天 / 筛着某天记的排到这天', async () => {
+    const a = await invoke('add_item', { raw: '明天 9 点 DF-AAA 筛选', onDate: null, category: null });
+    const b = await invoke('add_item', { raw: '后天 9 点 DF-BBB 筛选', onDate: null, category: null });
+    const has = (code) => [...document.querySelectorAll('#list .item')].some((e) => e.textContent.includes(code));
+    document.querySelector('#side .nav[data-view="upcoming"]').click();
+    await until(() => document.querySelector('#list .dayf [data-f="tomorrow"]') && has('DF-BBB'));
+    document.querySelector('#list .dayf [data-f="tomorrow"]').click();
+    if (!(await until(() => has('DF-AAA') && !has('DF-BBB')))) throw new Error('筛「明天」后还显示别的日子');
+    if (!document.querySelector('#list .dayf [data-f="tomorrow"].on')) throw new Error('「明天」没标成选中');
+    document.querySelector('#list .dayf [data-f=""]').click();
+    if (!(await until(() => has('DF-AAA') && has('DF-BBB')))) throw new Error('点「全部」没恢复');
+    // 点分组标题：只看这一组
+    const head = [...document.querySelectorAll('#list .sec.pick')].find((h) => h.nextElementSibling && h.nextElementSibling.textContent.includes('DF-BBB'));
+    if (!head) throw new Error('分组标题不能点');
+    head.click();
+    if (!(await until(() => has('DF-BBB') && !has('DF-AAA')))) throw new Error('点分组标题没只显示这一天');
+    // 筛着「明天」时记一条没写日子的 → 排到明天
+    document.querySelector('#list .dayf [data-f="tomorrow"]').click();
+    await until(() => !has('DF-BBB'));
+    const q = document.getElementById('quick');
+    if (!q.placeholder.includes('明天')) throw new Error('输入框没提示记到明天：' + q.placeholder);
+    q.value = 'DF-CCC 没写日子';
+    press(q, 'Enter');
+    let c = null;
+    for (let i = 0; i < 20 && !c; i++) { await settle(200); c = (await items('all')).find((x) => x.title.includes('DF-CCC')); }
+    const t = new Date(); const tm = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1);
+    const key = `${tm.getFullYear()}-${String(tm.getMonth() + 1).padStart(2, '0')}-${String(tm.getDate()).padStart(2, '0')}`;
+    if (!c || !c.due_at || c.due_at.slice(0, 10) !== key) throw new Error('筛着明天记的没排到明天：' + (c && c.due_at));
+    // 换到别的页面，筛选恢复成全部
+    document.querySelector('#side .nav[data-view="all"]').click();
+    await until(() => document.querySelector('#list .dayf [data-f=""].on'));
+    await invoke('delete_items', { ids: [a.id, b.id, c.id] });
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await settle(400);
+    return key;
+  });
+  await step('「待发货」分类的待办自动同步进周计划，两边打勾一起变', async () => {
+    const s0 = await invoke('get_settings');
+    if (!s0.plan_sections.includes('待发货')) return '没有「待发货」栏，跳过';
+    const added = !s0.categories.includes('待发货');
+    if (added) await invoke('add_category', { name: '待发货' });
+    const it = await invoke('add_item', { raw: '今天 SY-SHIP 发货', onDate: null, category: '待发货' });
+    await invoke('counts');
+    const line = () => invoke('plan_week', { week: null }).then((w) => w.lines.find((l) => l.item_id === it.id));
+    const l = await line();
+    if (!l || l.section !== '待发货' || l.auto !== 1) throw new Error('没同步进「待发货」栏：' + JSON.stringify(l));
+    document.querySelector('#side .nav[data-view="plan"]').click();
+    if (!(await until(() => [...document.querySelectorAll('.pl')].some((e) => e.textContent.includes('SY-SHIP') && e.querySelector('.from.sync'))))) throw new Error('周计划里没显示「来自待办」');
+    await invoke('plan_toggle', { id: l.id, done: true });
+    if (!(await items('done')).some((x) => x.id === it.id)) throw new Error('周计划打勾，待办没完成');
+    await invoke('plan_toggle', { id: l.id, done: false });
+    if (!(await items('all')).some((x) => x.id === it.id)) throw new Error('周计划取消打勾，待办没恢复');
+    await invoke('complete_item', { id: it.id });
+    if (!(await line()).done) throw new Error('待办完成，周计划没划掉');
+    await invoke('plan_delete', { id: l.id });
+    if (!(await items('done')).some((x) => x.id === it.id)) throw new Error('从周计划拿掉时把待办也删了');
+    await invoke('delete_items', { ids: [it.id] });
+    if (added) await invoke('delete_category', { name: '待发货' });
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await settle(400);
+    return '已同步';
+  });
   await step('list rendered', async () => {
     const n = document.querySelectorAll('#list .item').length;
     if (!n) throw new Error('列表没显示');
