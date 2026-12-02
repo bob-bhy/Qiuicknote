@@ -120,8 +120,7 @@ function itemMenu(it, rowEl) {
       }
       closeCtx();
       try {
-        await invoke('delete_item', { id });
-        toast('已删除');
+        undoableDelete(await invoke('delete_item', { id }), '已删除');
       } catch (err) { toast(String(err), true); }
     },
   };

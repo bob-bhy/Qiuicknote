@@ -66,6 +66,8 @@ const state = {
   // 0.10：今日聚焦、周 / 月回顾、全局搜索
   sel: null, flipId: null,
   focus: null, revPeriod: null, revMore: false, revData: null, searchScope: 'all', searchMore: false, searchData: null,
+  // 0.21：多选（批量完成、移动、删除）
+  multi: new Set(), multiAnchor: null, selectMode: false, bulkArmed: null, clearArmed: false,
 };
 const $ = (id) => document.getElementById(id);
 const listEl = $('list');
@@ -170,14 +172,34 @@ document.addEventListener('mouseover', (e) => {
   tip.style.top = (y < 4 ? r.bottom + 6 : y) + 'px';
 });
 
-// 左边栏底部的小卡片：连续天数 + 最近 18 周热力图，点开是「回顾」。今天还没记时多一行提醒
+// 这个月的日历格：一行一周（周一到周日），记得越多颜色越深；还没到的日子淡淡的
+function monthCells(days) {
+  const n = new Date();
+  const today = ymd(n);
+  const first = new Date(n.getFullYear(), n.getMonth(), 1);
+  const dim = new Date(n.getFullYear(), n.getMonth() + 1, 0).getDate();
+  const by = new Map(days.map((d) => [d.date, d]));
+  let h = '<i class="mc blank"></i>'.repeat((first.getDay() + 6) % 7);
+  let active = 0;
+  for (let i = 1; i <= dim; i++) {
+    const key = ymd(new Date(n.getFullYear(), n.getMonth(), i));
+    const d = by.get(key) || { date: key, created: 0, done: 0 };
+    if (key > today) { h += `<i class="mc f">${i}</i>`; continue; }
+    if (d.created) active++;
+    h += `<i class="mc hc l${heatLevel(d.created)}${key === today ? ' today' : ''}" data-d="${key}" data-c="${d.created}" data-n="${d.done}">${i}</i>`;
+  }
+  return { html: h, active };
+}
+
+// 左边栏底部的小卡片：连续天数 + 这个月的日历格，点开是「回顾」。今天还没记时多一行提醒
 function streakCard(s) {
   if (!s) return '';
   const head = s.streak ? `连续记录 <b>${s.streak}</b> 天` : '还没有连续记录';
   const nudge = s.recorded_today ? '' : `<div class="ft">${s.streak ? '今天还没记，记一条保持连续' : '今天记一条，开始连续记录'}</div>`;
+  const m = monthCells(s.days);
   return `<div class="streak-card ${state.view === 'review' && !state.query ? 'active' : ''}" data-view="review" title="本周记了 ${s.week_created} 条 · 点开看回顾">
-    <div class="st">${icon('flame', 'flame' + (s.recorded_today ? ' hot' : ''))}<span class="grow">${head}</span>${icon('chevronRight', 'go')}</div>
-    <div class="heat side-heat">${heatCells(heatWeeks(s.days, 18), 'created')}</div>${nudge}
+    <div class="st">${icon('flame', 'flame' + (s.recorded_today ? ' hot' : ''))}<span class="grow">${head}</span><span class="mon">${new Date().getMonth() + 1}月 · ${m.active} 天</span>${icon('chevronRight', 'go')}</div>
+    <div class="month-heat">${m.html}</div>${nudge}
   </div>`;
 }
 
@@ -236,6 +258,8 @@ function go(view, category = '') {
   state.editing = null;
   state.titleEdit = null;
   state.planNew = state.planEdit = state.planRemind = null;
+  clearMulti(false);
+  state.clearArmed = false;
   if (view === 'plan') state.planWeek = null;
   $('search').value = '';
   draft = null;
@@ -329,6 +353,7 @@ function renderHead() {
       <button class="icon-btn" data-act="cal-next" title="下个月">${icon('chevronRight')}</button></div>`;
   }
   if (state.view === 'today' && !state.query && !state.category && state.counts && state.todayLeft != null) extra = todayProgress(state.counts.done_today, state.todayLeft);
+  if (canMulti()) extra += headTools();
   headEl.innerHTML = `<h1>${title}</h1>${sub ? `<span class="sub">${sub}</span>` : ''}${extra}`;
   $('composer').classList.toggle('hidden', ['settings', 'done', 'review', 'plan'].includes(state.view) && !state.query);
   setPlaceholder();
@@ -359,7 +384,7 @@ function row(it, timeOnly = false) {
   const od = isOverdue(it);
   const review = it.needs_review && !it.done;
   const cls = ['item', od ? 'overdue' : '', review ? 'review' : '', it.done ? 'done' : '', state.flashId === it.id ? 'flash' : '',
-    state.flipId === it.id ? 'flip-in' : '', state.sel === it.id ? 'sel' : ''].join(' ');
+    state.flipId === it.id ? 'flip-in' : '', state.sel === it.id ? 'sel' : '', state.multi.has(it.id) ? 'multi' : '', prioTint(it)].join(' ');
   let meta = '';
   if (it.done) {
     meta += `<span class="when">${icon('checkCircle')}完成于 ${esc(fmtDone(it.done_at))}</span>`;
@@ -608,6 +633,7 @@ function revealPanels() {
 }
 
 function afterRender() {
+  syncMulti();
   revealPanels();
   afterDetailRender();
   animateRings(listEl);
@@ -698,7 +724,7 @@ document.querySelector('.page').addEventListener('click', async (e) => {
       itemEl.querySelector('[name=due]').value = btn.dataset.v;
       refreshRepeat(itemEl);
     } else if (act === 'del') {
-      if (state.confirmDel === id) { state.confirmDel = null; await invoke('delete_item', { id }); toast('已删除'); }
+      if (state.confirmDel === id) { state.confirmDel = null; undoableDelete(await invoke('delete_item', { id }), '已删除'); }
       else {
         state.confirmDel = id;
         await renderList();
@@ -793,7 +819,7 @@ async function commitTitle(input, cancel) {
 }
 listEl.addEventListener('keydown', (e) => {
   if (!e.target.classList.contains('title-input')) return;
-  if (e.key === 'Escape') commitTitle(e.target, true);
+  if (e.key === 'Escape') { e.stopPropagation(); commitTitle(e.target, true); }
   else if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) commitTitle(e.target, false);
 });
 listEl.addEventListener('focusout', (e) => {
@@ -801,6 +827,7 @@ listEl.addEventListener('focusout', (e) => {
 });
 // 双击这一行任何空白处都能改标题（勾、按钮、输入框、展开的备注和改时间里面不算）
 listEl.addEventListener('dblclick', async (e) => {
+  if (state.selectMode) return;
   if (e.target.closest('button, input, textarea, select, a, label, .edit, .detail, .acts, .found, [contenteditable]')) return;
   const el = e.target.closest('.item[data-id]');
   if (!el || el.classList.contains('completing') || !el.closest('#list')) return;
@@ -1009,6 +1036,19 @@ document.addEventListener('keydown', (e) => {
     previewEl.innerHTML = '';
     askBox.close();
     quick.blur();
+  } else if (e.key === 'Escape') {
+    // Esc：收起展开的详情、改时间、确认删除，取消多选。备注里按 Esc 也收起（已经自动保存）
+    const t = e.target;
+    const inPanel = t.closest && t.closest('.detail, .edit');
+    if (typing && !inPanel) return;
+    if (collapseOpen()) { e.preventDefault(); if (inPanel) t.blur(); }
+  } else if (mod && key === 'a' && !typing && canMulti()) {
+    e.preventDefault();
+    selectAll();
+  } else if ((e.key === 'Delete' || e.key === 'Backspace') && !typing && state.multi.size) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    bulkAction('del');
   }
 });
 
@@ -1134,6 +1174,7 @@ function renderSettings() {
       <div class="row"><label>主题色</label><div class="swatches">${ACCENT_NAMES.map(([k, l]) => `<button class="sw ${state.settings.accent === k ? 'on' : ''}" data-look="accent" data-v="${k}" title="${l}" style="--c:${k === 'blue' ? '#3b6cf6' : ACCENTS[k][0][0]}"><i></i><span>${l}</span></button>`).join('')}</div></div>
       <div class="row"><label>字号</label><div class="seg look-seg">${[['s', '小'], ['m', '标准'], ['l', '大'], ['xl', '特大']].map(([k, l]) => `<button class="${state.settings.font_size === k ? 'on' : ''}" data-look="font_size" data-v="${k}">${l}</button>`).join('')}</div></div>
     </section>
+    <section data-tab="look">${colorSection()}</section>
     <section data-tab="look">
       <h3>${icon('settings')}快捷键与启动</h3>
       <p class="desc">在任何软件里都能按的快捷键。点一下框，再按下想用的组合键；${IS_MAC ? '⌘、⌥、⌃' : 'Ctrl、Alt'} 至少按一个。改完点最下面的「保存设置」。</p>
@@ -1174,6 +1215,60 @@ function renderSettings() {
   fillVersion();
   fillBackup();
   fillAutostart();
+}
+
+// ---------- 外观：优先级底色、分类颜色 ----------
+const PRIO_ROWS = [['high', '高'], ['mid', '中'], ['low', '低']];
+function pickRow(attr, key, cur, withNone, dfltLabel) {
+  const first = withNone
+    ? `<button class="none ${!cur ? 'on' : ''}" ${attr}="${esc(key)}" data-v="" title="不加底色"></button>`
+    : `<button class="dflt ${!cur ? 'on' : ''}" ${attr}="${esc(key)}" data-v="" title="按顺序的默认颜色">${dfltLabel}</button>`;
+  return `<div class="pick">${first}${PICK_COLORS.map(([c, l]) => `<button class="${cur === c ? 'on' : ''}" ${attr}="${esc(key)}" data-v="${c}" title="${l}" style="--c:${c}"></button>`).join('')}</div>`;
+}
+function colorSection() {
+  const s = state.settings;
+  const pc = s.prio_colors || {};
+  const tint = s.prio_tint || 'm';
+  const sample = [['high', 'GB-LC 这个客户下周三给报价'], ['mid', 'IL-SLA 这个客户下周二跟进'], ['low', '整理上个月的报价单']];
+  return `<h3>${icon('palette')}优先级和分类的颜色</h3>
+    <p class="desc">待办整行按优先级加一层淡淡的底色，重点一眼就能看出来。点一下就生效；选第一个「无」，这一级就不加底色。${s.prio_on === false ? '<br><b>现在没开「标优先级」</b>，在「提醒和助手」里打开后才有底色。' : ''}</p>
+    <div class="color-rows">
+      ${PRIO_ROWS.map(([k, l]) => `<div class="color-row"><span class="lbl"><span class="prio p-${k}">${l}</span>优先级</span>${pickRow('data-prio-color', k, pc[k], true)}</div>`).join('')}
+      <div class="color-row"><span class="lbl">浓淡</span><div class="seg look-seg">${[['s', '淡'], ['m', '标准'], ['l', '明显']].map(([k, l]) => `<button class="${tint === k ? 'on' : ''}" data-tint="${k}">${l}</button>`).join('')}</div></div>
+    </div>
+    <div class="prio-sample">${sample.map(([k, t]) => `<div class="item pr-${k}"><span class="check"></span><div class="body"><div><span class="prio p-${k}">${PRIO_CN[k]}</span><span class="title">${t}</span></div></div></div>`).join('')}</div>
+    <h3 style="margin-top:22px">${icon('layers')}分类颜色</h3>
+    <p class="desc">左边栏、列表、日历上的分类圆点用这个颜色。</p>
+    <div class="color-rows">${s.categories.map((c, i) => `<div class="color-row"><span class="lbl"><i class="dot" style="--c:${catColor(i)}"></i>${esc(c)}</span>${pickRow('data-cat-color', c, (s.cat_colors || {})[c], false, '默认')}</div>`).join('')}</div>`;
+}
+async function colorPicked(t) {
+  const s = state.settings;
+  const args = {};
+  if (t.dataset.tint) {
+    s.prio_tint = t.dataset.tint;
+    args.prioTint = t.dataset.tint;
+    t.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === t));
+  } else {
+    if (t.dataset.prioColor) {
+      s.prio_colors = { ...(s.prio_colors || {}), [t.dataset.prioColor]: t.dataset.v };
+      args.prioColors = { [t.dataset.prioColor]: t.dataset.v };
+    } else {
+      const cat = t.dataset.catColor;
+      s.cat_colors = { ...(s.cat_colors || {}) };
+      if (t.dataset.v) s.cat_colors[cat] = t.dataset.v;
+      else delete s.cat_colors[cat];
+      args.catColor = [cat, t.dataset.v];
+    }
+    t.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === t));
+  }
+  applyLook(s);
+  if (args.catColor) {
+    const i = s.categories.indexOf(args.catColor[0]);
+    const dot = t.closest('.color-row').querySelector('.dot');
+    if (dot) dot.style.setProperty('--c', catColor(i));
+    renderSide();
+  }
+  await invoke('set_look', args);
 }
 
 // ---------- 备份、恢复、导出 ----------
@@ -1347,6 +1442,7 @@ listEl.addEventListener('click', async (e) => {
     if (from !== to) listEl.querySelectorAll('.settings section[data-tab]:not([hidden])').forEach((sec) => slideIn(sec, to > from ? 1 : -1));
     return;
   }
+  if (t.dataset.prioColor || t.dataset.tint || t.dataset.catColor !== undefined) return colorPicked(t);
   if (t.dataset.look) {
     // 外观点了就生效：按钮先变，再让所有窗口跟着变
     t.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === t));

@@ -108,6 +108,8 @@ const ICONS = {
   clip: '<path d="M20 11.5l-7.6 7.6a5 5 0 0 1-7.1-7.1l8.3-8.3a3.3 3.3 0 0 1 4.7 4.7l-8.3 8.3a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/>',
   list: '<path d="M9.5 6.5h10M9.5 12h10M9.5 17.5h10"/><path d="M4 6.5l1.2 1.2L7.4 5.5M4 12l1.2 1.2 2.2-2.2"/><circle cx="5.5" cy="17.5" r=".9"/>',
   x: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+  checkSquare: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.5 12.2l2.6 2.6 4.6-5.3"/>',
+  palette: '<path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.2-1-1.6-1-2.7 0-1 .8-1.6 1.8-1.6h2.1a3.8 3.8 0 0 0 3.8-3.8C20.5 6.6 16.7 3.5 12 3.5z"/><circle cx="7.8" cy="11" r="1"/><circle cx="10.5" cy="7.3" r="1"/><circle cx="15" cy="7.6" r="1"/>',
   external: '<path d="M14 4.5h5.5V10"/><path d="M19.5 4.5L11 13"/><path d="M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>',
   file: '<path d="M6 3.5h8.5L19 8v12.5H6z"/><path d="M14 3.5V8h5"/>',
   award: '<circle cx="12" cy="9" r="5.5"/><path d="M8.8 13.5L7.5 21l4.5-2.5 4.5 2.5-1.3-7.5"/>',
@@ -119,10 +121,19 @@ function icon(name, cls = '') {
   return `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 }
 
-// 分类颜色：按顺序取
+// 分类颜色：设置里自己挑过的用挑的，没挑的按顺序取
 const CAT_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444', '#06b6d4', '#ec4899', '#84cc16', '#f97316', '#64748b'];
+// 设置里能挑的颜色（分类、优先级底色共用）：克制一点的 12 种
+const PICK_COLORS = [
+  ['#ef4444', '红'], ['#f97316', '橙'], ['#f59e0b', '琥珀'], ['#eab308', '黄'], ['#84cc16', '青柠'], ['#10b981', '绿'],
+  ['#06b6d4', '青'], ['#3b82f6', '蓝'], ['#6366f1', '靛'], ['#8b5cf6', '紫'], ['#ec4899', '粉'], ['#64748b', '石板灰'],
+];
+let lookSettings = null;
 function catColor(i) {
-  return i < 0 ? '#9ca3af' : CAT_COLORS[i % CAT_COLORS.length];
+  if (i < 0) return '#9ca3af';
+  const s = (typeof state !== 'undefined' && state && state.settings) || lookSettings;
+  const own = s && s.cat_colors && s.categories && s.cat_colors[s.categories[i]];
+  return own || CAT_COLORS[i % CAT_COLORS.length];
 }
 
 function ymd(d) {
@@ -205,8 +216,15 @@ function isDark() {
 }
 
 function applyLook(s) {
-  if (s) lookNow = { theme: s.theme || 'system', accent: s.accent || 'blue' };
+  if (s) { lookNow = { theme: s.theme || 'system', accent: s.accent || 'blue' }; lookSettings = s; }
   const root = document.documentElement;
+  // 优先级整行底色：颜色和浓淡放进 CSS 变量，空的是这一级不加底色
+  const pc = (lookSettings && lookSettings.prio_colors) || {};
+  for (const k of ['high', 'mid', 'low']) {
+    if (pc[k]) root.style.setProperty('--prio-' + k, pc[k]);
+    else root.style.removeProperty('--prio-' + k);
+  }
+  root.dataset.prioTint = (lookSettings && lookSettings.prio_tint) || 'm';
   if (lookNow.theme === 'system') delete root.dataset.theme;
   else root.dataset.theme = lookNow.theme;
   root.dataset.accent = lookNow.accent;
