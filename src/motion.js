@@ -300,6 +300,8 @@ document.addEventListener('keydown', async (e) => {
   }
   if (key === 't' && !el.classList.contains('done')) { e.preventDefault(); return press('tomorrow'); }
   if (key === 'e') { e.preventDefault(); return press('edit'); }
+  if (key === 'f' && !el.classList.contains('done')) { e.preventDefault(); return press('fu-follow'); }
+  if (key === 'w' && !el.classList.contains('done')) { e.preventDefault(); return press('fu-wait'); }
   if (key === 'd' || k === 'Enter') { e.preventDefault(); return press('d-open'); }
   if (key === 'p' && !el.classList.contains('done')) { e.preventDefault(); return press('pin'); }
   if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); return press('del'); }

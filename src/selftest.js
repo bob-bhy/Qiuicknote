@@ -1282,6 +1282,56 @@
     await settle(400);
     return '已同步';
   });
+  await step('0.23 识别：标题去掉时间和「提醒我」，认出优先级', async () => {
+    const it = await invoke('add_item', { raw: '下周三中午提醒我跟进 ST-FU-01 的许可激活，比较重要', onDate: null });
+    if (/提醒|中午|周三|重要/.test(it.title) || !it.title.includes('ST-FU-01')) throw new Error('标题没去干净：' + it.title);
+    if (!it.due_at || !it.due_at.endsWith('12:00:00')) throw new Error('时间不对：' + it.due_at);
+    const got = (await items('all')).find((x) => x.id === it.id);
+    if (got.prio !== 'high') throw new Error('没认出优先级高：' + got.prio);
+    await invoke('delete_items', { ids: [it.id] });
+    return it.title;
+  });
+  await step('0.23 等回复：点按钮选「采购」「明天」→ 离开今天，进等回复列表；记录写进时间线', async () => {
+    const it = await invoke('add_item', { raw: '今天 ST-WAIT 等付款', onDate: null });
+    document.querySelector('#side .nav[data-view="today"]').click();
+    const rowOf = () => document.querySelector(`#list .item[data-id="${it.id}"]`);
+    if (!(await until(rowOf))) throw new Error('今天里没有');
+    rowOf().querySelector('.acts [data-act="fu-wait"]').click();
+    const panel = await until(() => rowOf() && rowOf().querySelector('.follow'));
+    if (!panel) throw new Error('没打开等回复面板');
+    const who = [...panel.querySelectorAll('.fu-who')].find((b) => b.textContent === '采购');
+    if (!who) throw new Error('没有「采购」可选：' + panel.textContent);
+    who.click();
+    panel.querySelector('.fu-input').value = '已发 PI';
+    panel.querySelector('.fu-go').click();
+    await until(() => !rowOf(), 4000);
+    if (rowOf()) throw new Error('还占着今天');
+    const w = (await items('waiting')).find((x) => x.id === it.id);
+    if (!w || w.wait_on !== '采购') throw new Error('等回复列表里没有：' + JSON.stringify(w));
+    if ((await items('today')).some((x) => x.id === it.id)) throw new Error('今天里还有');
+    document.querySelector('#side .nav[data-view="waiting"]').click();
+    if (!(await until(() => rowOf() && rowOf().querySelector('.wait-chip')))) throw new Error('等回复页没显示「等采购回复」');
+    const badge = document.querySelector('#side .nav[data-view="waiting"] .count');
+    if (!badge) throw new Error('左栏等回复没有数字');
+    // 详情：时间线里有「等采购回复：已发 PI」，再加一条
+    rowOf().querySelector('[data-act="d-open"]').click();
+    const li = await until(() => document.querySelector('#list .detail .log-input'));
+    if (!li) throw new Error('详情里没有跟进记录');
+    if (!document.querySelector('#list .detail .logs').textContent.includes('等采购回复：已发 PI')) throw new Error('时间线里没有这次：' + document.querySelector('#list .detail .logs').textContent);
+    li.value = '财务说明天到账';
+    li.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    if (!(await until(() => document.querySelector('#list .detail .logs') && document.querySelector('#list .detail .logs').textContent.includes('财务说明天到账')))) throw new Error('加的记录没显示');
+    // 已跟进：不再等，离开等回复列表
+    const d = await invoke('item_detail', { id: it.id });
+    if (d.logs.length !== 2) throw new Error('记录条数不对：' + d.logs.length);
+    const n = new Date(Date.now() + 3 * 86400000);
+    await invoke('follow_up', { id: it.id, next: `${ymd(n)} 09:00:00`, text: '' });
+    if ((await items('waiting')).some((x) => x.id === it.id)) throw new Error('已跟进后还在等回复');
+    await invoke('delete_items', { ids: [it.id] });
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await settle(400);
+    return 'ok';
+  });
   await step('list rendered', async () => {
     const n = document.querySelectorAll('#list .item').length;
     if (!n) throw new Error('列表没显示');

@@ -83,6 +83,8 @@ pub struct Settings {
     pub prio_tint: String,
     /// 自己挑的分类颜色（分类名 → #rrggbb）；没挑的按顺序用默认颜色
     pub cat_colors: BTreeMap<String, String>,
+    /// 0.23.0：「等回复」里除了「客户」「其他部门」，还能一键选的细分（采购、财务、货代……）
+    pub wait_tags: Vec<String>,
 }
 
 /// 默认：高优先级淡红、中优先级淡琥珀，低的不加底色（重点一眼能看出来）
@@ -174,6 +176,7 @@ impl Default for Settings {
             prio_colors: default_prio_colors(),
             prio_tint: "m".into(),
             cat_colors: BTreeMap::new(),
+            wait_tags: crate::follow::default_wait_tags(),
         }
     }
 }

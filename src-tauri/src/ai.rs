@@ -18,6 +18,8 @@ pub struct AiOut {
     pub date_only: bool,
     pub is_idea: bool,
     pub confident: bool,
+    /// 原话里说的轻重：high / low，没说就是空的
+    pub priority: String,
 }
 
 const WEEKDAYS: [&str; 7] = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"];
@@ -30,16 +32,17 @@ pub fn system_prompt(now: NaiveDateTime, categories: &[String], examples: &[(Str
 现在是 {now}（{wd}）。一周从周一开始，"下周三"指下一个自然周的周三，"周三"指最近的一个还没过去的周三。
 
 规则：
-1. title：简短的待办标题，20 字以内，以要做的动作或单号开头。原话里的单号、编号、型号、客户代号（例如 L-SLA-261126-FT、GB-LC）必须一字不改地保留。纠正明显的拼音输入错误（例如 "gen'j" 是 "跟进"）。去掉"提醒我""记得"这类词。
+1. title：简短的待办标题，20 字以内，只写要做的事，以要做的动作或单号开头。原话里的单号、编号、型号、客户代号（例如 L-SLA-261126-FT、GB-LC）必须一字不改地保留。纠正明显的拼音输入错误（例如 "gen'j" 是 "跟进"）。标题里不要出现任何时间和日期（"本周五中午""明天""下周三"这些已经单独识别了），也不要"提醒我""记得""别忘了""比较重要"这类词。例如"FR-NICO-261202-FT 本周五中午提醒我" → "跟进 FR-NICO-261202-FT"；"周五中午提醒我跟进 FR-NICO 的 Fortinet 许可激活情况，比较重要" → "跟进 FR-NICO Fortinet 许可激活"。
 2. note：原话里标题装不下、但有用的补充信息；没有就是空字符串。
 3. category：从这些分类里选一个最合适的：{cats}。
 4. time_kind："deadline" 表示要在某时间之前完成（如"周五前""截止"）；"remind" 表示在某个时刻做或提醒；"none" 表示原话里没有任何时间。
 5. datetime：识别出的时间，格式 "YYYY-MM-DD HH:MM"；原话没有时间就是 null，不要自己编造时间。"上午"按 09:00，"中午"按 12:00，"下午"按 14:00，"晚上"按 20:00。只说了日期没说时刻时，填当天 09:00 并把 date_only 设为 true。
 6. is_idea：只是想法、灵感、"以后可以研究"这类不急的事为 true；需要去做的事为 false。
 7. confident：时间和分类都没有歧义为 true；有歧义（比如周日说"下周三"可能指 3 天后也可能指 10 天后）为 false。
+8. priority：原话说了"重要""紧急""急""尽快"是 "high"，说了"不急""有空再"是 "low"，没说就是 ""。
 
 输出格式示例：
-{{"title":"给 GB-LC 报价","note":"","category":"客户订单","time_kind":"remind","datetime":"2026-12-02 09:00","date_only":true,"is_idea":false,"confident":true}}"#,
+{{"title":"给 GB-LC 报价","note":"","category":"客户订单","time_kind":"remind","datetime":"2026-12-02 09:00","date_only":true,"is_idea":false,"confident":true,"priority":""}}"#,
         now = now.format("%Y-%m-%d %H:%M"),
         cats = categories.join("、"),
     );

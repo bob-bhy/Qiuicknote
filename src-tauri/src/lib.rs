@@ -7,6 +7,7 @@ mod clip;
 mod db;
 mod detail;
 mod export;
+mod follow;
 mod holidays;
 mod insight;
 mod plan;
@@ -541,12 +542,21 @@ async fn run_ai(app: AppHandle, id: i64) {
                     None => String::new(),
                 };
                 let title = match out.title.trim() {
-                    "" => raw.chars().take(40).collect(),
-                    t => t.to_string(),
+                    "" => timeparse::clean_title(&raw, t).chars().take(60).collect(),
+                    x => ai_title(x, &raw, t),
                 };
                 {
                     let db = st.db.lock().unwrap();
                     let _ = db::apply_ai(&db, id, &title, out.note.trim(), &category, &plan, !confident || plan.defaulted);
+                    // 原话说了「比较重要」「不急」：标上优先级（自己设过的不动）
+                    let p = timeparse::prio_of(&raw).or(match out.priority.trim() {
+                        "high" => Some("high"),
+                        "low" => Some("low"),
+                        _ => None,
+                    });
+                    if let Some(p) = p {
+                        let _ = db.execute("UPDATE items SET prio = ?2 WHERE id = ?1 AND prio = ''", rusqlite::params![id, p]);
+                    }
                 }
                 emit_changed(&app);
                 return;
@@ -559,6 +569,18 @@ async fn run_ai(app: AppHandle, id: i64) {
         let _ = db::set_ai_status(&db, id, "failed");
     }
     emit_changed(&app);
+}
+
+/// AI 给的标题：万一还带着时间、「提醒我」，再用本地规则去一遍。
+/// 只在原话里也有时间时才去时间话，免得把「3 号楼」之类误删
+fn ai_title(title: &str, raw: &str, t: NaiveDateTime) -> String {
+    let p = timeparse::parse(raw, t);
+    let cleaned = if p.date.is_some() || p.time.is_some() || p.repeat.is_some() {
+        timeparse::clean_title(title, t)
+    } else {
+        timeparse::strip_filler(title)
+    };
+    cleaned.chars().take(60).collect()
 }
 
 // ---------- 定时检查 ----------
@@ -869,6 +891,8 @@ struct Detail {
     item: db::Item,
     subtasks: Vec<detail::Subtask>,
     attachments: Vec<detail::Attachment>,
+    /// 0.23.0：跟进记录（时间线）
+    logs: Vec<follow::Log>,
 }
 
 #[tauri::command]
@@ -879,7 +903,93 @@ fn item_detail(st: State<AppState>, id: i64) -> R<Detail> {
         item: db::get(&db, id).map_err(es)?.ok_or("找不到这条待办")?,
         subtasks: detail::subtasks(&db, id).map_err(es)?,
         attachments: detail::attachments(&db, &root, id).map_err(es)?,
+        logs: follow::logs(&db, id).map_err(es)?,
     })
+}
+
+// ---------- 0.23.0：已跟进、等回复、跟进记录 ----------
+
+fn next_arg(next: &str) -> R<NaiveDateTime> {
+    let n = parse_dt(next).ok_or("下次时间不对")?;
+    if n.date() < now().date() {
+        return Err("不能选已经过去的日子".into());
+    }
+    Ok(n)
+}
+
+/// 已跟进：记一笔（text 可以空），next 那天再看
+#[tauri::command]
+fn follow_up(app: AppHandle, st: State<AppState>, id: i64, next: String, text: String) -> R<db::Item> {
+    let n = next_arg(&next)?;
+    let item = {
+        let db = st.db.lock().unwrap();
+        let t = now();
+        follow::follow_up(&db, id, n, &text, t).map_err(es)?;
+        db::get(&db, id).map_err(es)?.ok_or("这条待办已经不在了")?
+    };
+    emit_changed(&app);
+    Ok(item)
+}
+
+/// 等回复：who 等谁（客户、其他部门、采购……），next 那天再看
+#[tauri::command]
+fn wait_reply(app: AppHandle, st: State<AppState>, id: i64, who: String, next: String, text: String) -> R<db::Item> {
+    let n = next_arg(&next)?;
+    let item = {
+        let db = st.db.lock().unwrap();
+        follow::wait(&db, id, &who, n, &text, now()).map_err(es)?;
+        db::get(&db, id).map_err(es)?.ok_or("这条待办已经不在了")?
+    };
+    emit_changed(&app);
+    Ok(item)
+}
+
+#[tauri::command]
+fn stop_wait(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
+    {
+        let db = st.db.lock().unwrap();
+        follow::stop_wait(&db, id, now()).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(())
+}
+
+/// 详情里随手加一条跟进记录（不改时间）
+#[tauri::command]
+fn log_add(app: AppHandle, st: State<AppState>, item_id: i64, text: String) -> R<i64> {
+    if text.trim().is_empty() {
+        return Err("记录是空的".into());
+    }
+    let id = {
+        let db = st.db.lock().unwrap();
+        follow::add(&db, item_id, "note", &text, now()).map_err(es)?
+    };
+    emit_changed(&app);
+    Ok(id)
+}
+
+#[tauri::command]
+fn log_edit(app: AppHandle, st: State<AppState>, id: i64, text: String) -> R<()> {
+    {
+        let db = st.db.lock().unwrap();
+        if text.trim().is_empty() {
+            follow::delete(&db, id).map_err(es)?;
+        } else {
+            follow::edit(&db, id, &text).map_err(es)?;
+        }
+    }
+    emit_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn log_delete(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
+    {
+        let db = st.db.lock().unwrap();
+        follow::delete(&db, id).map_err(es)?;
+    }
+    emit_changed(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -2158,17 +2268,24 @@ async fn add_item(app: AppHandle, raw: String, on_date: Option<String>, category
     let (no_time_today, category) = {
         let s = app.state::<AppState>().settings.lock().unwrap().clone();
         let c = category.map(|c| c.trim().to_string()).filter(|c| s.categories.contains(c));
+        // 原话里直接说了分类名（「待发货」）的，归到那个分类
+        let c = c.or_else(|| timeparse::category_of(&raw, &s.categories));
         (s.no_time_today, c)
     };
     let parsed = timeparse::parse(&raw, t);
     let plan = timeparse::plan_with(&parsed, t, no_time_today);
-    let title: String = raw.chars().take(40).collect();
+    // 标题去掉「本周五中午提醒我」「比较重要」这些话，AI 整理好以后再换成 AI 的
+    let title: String = timeparse::clean_title(&raw, t).chars().take(60).collect();
+    let prio = timeparse::prio_of(&raw);
     let item = {
         let st = app.state::<AppState>();
         let db = st.db.lock().unwrap();
         let id = db::insert(&db, &raw, &title, &plan, t).map_err(es)?;
         if let Some(c) = &category {
             db::set_category(&db, id, c).map_err(es)?;
+        }
+        if let Some(p) = prio {
+            db.execute("UPDATE items SET prio = ?2 WHERE id = ?1", rusqlite::params![id, p]).map_err(es)?;
         }
         if let Some(r) = &parsed.repeat {
             db::set_repeat(&db, id, r).map_err(es)?;
@@ -2225,6 +2342,10 @@ struct Preview {
     due_at: Option<String>,
     /// 重复的说法，比如「每月 5 号」
     repeat: Option<String>,
+    /// 0.23.0：本地识别出的标题、优先级、分类（AI 整理后可能再调整）
+    title: String,
+    prio: Option<&'static str>,
+    category: Option<String>,
 }
 
 #[tauri::command]
@@ -2236,11 +2357,21 @@ fn preview_item(st: State<AppState>, raw: String, on_date: Option<String>) -> Pr
             raw = format!("{}月{}日 {raw}", d.month(), d.day());
         }
     }
-    let no_time_today = st.settings.lock().unwrap().no_time_today;
+    let (no_time_today, cats) = {
+        let s = st.settings.lock().unwrap();
+        (s.no_time_today, s.categories.clone())
+    };
     let parsed = timeparse::parse(&raw, t);
     let plan = timeparse::plan_with(&parsed, t, no_time_today);
     let repeat = parsed.repeat.as_deref().and_then(repeat::Rule::parse).map(|r| r.label());
-    Preview { kind: plan.kind, due_at: plan.due_at.map(timeparse::fmt_dt), repeat }
+    Preview {
+        kind: plan.kind,
+        due_at: plan.due_at.map(timeparse::fmt_dt),
+        repeat,
+        title: timeparse::clean_title(&raw, t).chars().take(60).collect(),
+        prio: timeparse::prio_of(&raw),
+        category: timeparse::category_of(&raw, &cats),
+    }
 }
 
 /// 点标题直接改标题。
@@ -3427,6 +3558,12 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             add_item,
+            follow_up,
+            wait_reply,
+            stop_wait,
+            log_add,
+            log_edit,
+            log_delete,
             input_intent,
             edit_propose,
             edit_apply,

@@ -182,6 +182,15 @@ pub fn detect(text: &str) -> Option<Rule> {
     None
 }
 
+/// 去掉重复的说法（标题里不再留「每月 5 号」，列表上有重复标记）
+pub fn remove(text: &str) -> String {
+    let mut s = text.to_string();
+    for re in [&*RE_YEARLY, &*RE_MONTH_LAST, &*RE_MONTH_FIRST, &*RE_MONTHLY, &*RE_WORKDAY, &*RE_WEEKLY, &*RE_DAILY] {
+        s = re.replace_all(&s, " ").into_owned();
+    }
+    s
+}
+
 /// 第一次的日期：今天或以后第一个符合规则的日子；如果是今天而那个时刻已经过了，就下一次。
 pub fn first_date(rule: Rule, time: NaiveTime, now: NaiveDateTime) -> NaiveDate {
     let d = rule.first_on_or_after(now.date());
