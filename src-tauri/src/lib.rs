@@ -2201,8 +2201,13 @@ fn plan_history(st: State<AppState>) -> R<Vec<plan::WeekSum>> {
 
 #[tauri::command]
 fn counts(st: State<AppState>) -> R<db::Counts> {
+    let sync = plan_sync_args(&st);
     let db = st.db.lock().unwrap();
-    db::counts(&db, now()).map_err(es)
+    let t = now();
+    if let Some((secs, cats)) = sync {
+        let _ = plan::sync(&db, &secs, &cats, t);
+    }
+    db::counts(&db, t).map_err(es)
 }
 
 /// 「回顾」页和左边栏热力图的统计。start：热力图从哪天开始（YYYY-MM-DD）。
@@ -2354,6 +2359,12 @@ fn move_category(app: AppHandle, name: String, delta: i32) -> R<Vec<String>> {
 
 // ---------- 周计划 ----------
 
+/// 自动同步打开时：周计划的栏目、分类
+fn plan_sync_args(st: &AppState) -> Option<(Vec<String>, Vec<String>)> {
+    let s = st.settings.lock().unwrap();
+    s.plan_sync.then(|| (s.plan_sections.clone(), s.categories.clone()))
+}
+
 fn plan_week_arg(week: &str) -> R<String> {
     plan::parse_week(week).ok_or_else(|| "日期不对".to_string())
 }
@@ -2368,11 +2379,15 @@ fn plan_week(app: AppHandle, st: State<AppState>, week: Option<String>) -> R<pla
         None => cur.clone(),
     };
     let secs = st.settings.lock().unwrap().plan_sections.clone();
+    let sync = plan_sync_args(&st);
     let (wk, was_alerting) = {
         let db = st.db.lock().unwrap();
         let mut was = false;
         if w == cur {
             plan::ensure_carry(&db, t).map_err(es)?;
+            if let Some((secs, cats)) = &sync {
+                plan::sync(&db, secs, cats, t).map_err(es)?;
+            }
             was = !plan::alerting(&db, t).map_err(es)?.is_empty();
             plan::seen(&db, t).map_err(es)?;
         }

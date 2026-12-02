@@ -126,6 +126,13 @@ pub(crate) fn init(conn: &Connection) -> rusqlite::Result<()> {
         }
         conn.execute_batch("PRAGMA user_version = 6;")?;
     }
+    if version < 7 {
+        // 0.22.0：周计划里自动同步进来的行（1 = 同步建的，2 = 自己写的、同步时对上了某条待办）
+        if conn.prepare("SELECT auto FROM plan_lines LIMIT 0").is_err() {
+            conn.execute_batch("ALTER TABLE plan_lines ADD COLUMN auto INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        conn.execute_batch("PRAGMA user_version = 7;")?;
+    }
     Ok(())
 }
 

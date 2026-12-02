@@ -87,8 +87,9 @@ function planLine(l, related, wkCurrent) {
       const od = parseDt(l.remind_at) < new Date();
       tags += `<button class="tag ${od ? 'red' : ''}" data-act="plan-remind" title="${od ? '提醒时间已过' : '到点会提醒你'}，点一下修改">${icon('bell')}${esc(remindLabel(l.remind_at))}</button>`;
     }
-    const rel = related(l);
+    const rel = l.auto ? { n: 0 } : related(l);
     if (rel.n) tags += `<button class="tag" data-act="plan-related" data-code="${esc(rel.code)}" title="待办里提到 ${esc(rel.code)} 的，点一下查看">${icon('layers')}${rel.n} 条待办</button>`;
+    if (l.auto === 1) tags += '<span class="from sync" title="「待发货」这类分类里的待办，自动同步过来的；两边打勾一起变">来自待办</span>';
     if (l.carried) tags += l.carry_count >= 2 ? `<span class="from warn" title="已经连续 ${l.carry_count} 周没做完">拖了 ${l.carry_count} 周</span>` : '<span class="from">上周带来</span>';
   }
   const text = editing
@@ -106,7 +107,7 @@ function planRemindForm(l) {
     <div class="quick-times">${quickTimes().map(([lb, v]) => `<button class="mini" data-act="plan-qt" data-v="${v}">${lb}</button>`).join('')}</div>
     <div class="row2"><input name="due" type="datetime-local" value="${toInputDt(l.remind_at)}" />
       <button class="btn sm primary" data-act="plan-remind-save">${l.remind_at ? '改提醒' : '设提醒'}</button>
-      ${l.remind_at ? '<button class="btn sm" data-act="plan-remind-clear">取消提醒</button>' : ''}
+      ${l.remind_at && !l.auto ? '<button class="btn sm" data-act="plan-remind-clear">取消提醒</button>' : ''}
       <button class="btn sm ghost" data-act="plan-remind-cancel">关闭</button></div>
     <div class="hint">到点会和别的待办一样弹出提醒；在提醒里点「完成」，这一行也会划掉。</div>
   </div>`;
@@ -335,7 +336,7 @@ async function planAction(act, btn) {
     }
     case 'plan-del':
       await invoke('plan_delete', { id });
-      toast('已删除这一行', false, { action: { label: '撤销', fn: () => planUndoDelete(id) } });
+      toast(line && line.auto ? '已从周计划拿掉，待办还在' : '已删除这一行', false, { action: { label: '撤销', fn: () => planUndoDelete(id) } });
       return renderPlan();
     case 'plan-remind':
       state.planRemind = state.planRemind === id ? null : id;

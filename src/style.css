@@ -540,6 +540,7 @@ button.when:hover { background: var(--panel); color: var(--accent-text); box-sha
 .tag.red { color: var(--danger); background: var(--danger-soft); }
 .pl .from { font-size: 11px; color: var(--muted); border: 1px solid var(--line-2); border-radius: 5px; padding: 0 5px; line-height: 17px; white-space: nowrap; flex-shrink: 0; }
 .pl .from.warn { color: var(--warn); border-color: transparent; background: var(--warn-soft); }
+.pl .from.sync { color: var(--accent); border-color: transparent; background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent)); }
 .pl .pacts { display: none; gap: 1px; flex-shrink: 0; margin-top: 4px; }
 .pl:hover .pacts { display: flex; }
 .pl.editing { background: var(--panel); box-shadow: 0 0 0 1.5px var(--accent), var(--ring); margin: 2px 0; }
@@ -1292,3 +1293,18 @@ body.has-bulk .page { padding-bottom: 80px; }
 .prio-sample { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .prio-sample .item { pointer-events: none; padding: 8px 12px; }
 .prio-sample .item .title { font-size: 13.5px; }
+
+/* 0.22：按日期筛选 */
+.dayf { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 2px 2px; }
+.dchip { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line-2); background: var(--panel); color: var(--text-2); font-size: 12.5px; cursor: pointer; transition: background .15s, color .15s, border-color .15s, transform .12s; }
+.dchip:hover { border-color: var(--accent); color: var(--text); }
+.dchip:active { transform: scale(.96); }
+.dchip .n { font-size: 11.5px; color: var(--muted); }
+.dchip .ic { width: 12px; height: 12px; }
+.dchip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.dchip.on .n { color: rgba(255, 255, 255, .8); }
+.sec.pick { cursor: pointer; border-radius: 6px; width: fit-content; padding: 2px 6px; margin-left: -2px; transition: background .15s; }
+.sec.pick:hover { background: var(--hover, color-mix(in srgb, var(--text) 6%, transparent)); }
+.sec.pick.on { color: var(--accent-text, var(--accent)); }
+.empty.small { padding: 36px 0 24px; }
+.empty a { color: var(--accent); cursor: pointer; }

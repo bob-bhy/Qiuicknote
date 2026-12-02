@@ -61,6 +61,8 @@ pub struct Line {
     pub remind_at: Option<String>,
     /// 没做完、已经带到下一周了（翻看往周时用）
     pub moved: bool,
+    /// 从「待发货」这类分类的待办自动同步进来的（1），或自己写的、同步时对上了某条待办（2）
+    pub auto: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -81,7 +83,8 @@ fn lines_of(conn: &Connection, week: &str) -> rusqlite::Result<Vec<Line>> {
     let mut st = conn.prepare(
         "SELECT l.id, l.section, l.text, l.done, l.done_at, l.carried_from, l.carry_count, l.item_id,
                 CASE WHEN i.done = 0 AND i.kind != 'none' THEN i.due_at END AS remind_at,
-                EXISTS (SELECT 1 FROM plan_lines c WHERE c.carried_from = l.id AND c.deleted = 0) AS moved
+                EXISTS (SELECT 1 FROM plan_lines c WHERE c.carried_from = l.id AND c.deleted = 0) AS moved,
+                l.auto
          FROM plan_lines l LEFT JOIN items i ON i.id = l.item_id
          WHERE l.week = ?1 AND l.deleted = 0 ORDER BY l.pos, l.id",
     )?;
@@ -97,6 +100,7 @@ fn lines_of(conn: &Connection, week: &str) -> rusqlite::Result<Vec<Line>> {
             item_id: r.get(7)?,
             remind_at: r.get(8)?,
             moved: r.get::<_, i64>(9)? != 0,
+            auto: r.get(10)?,
         })
     })?;
     rows.collect()
@@ -178,13 +182,13 @@ pub fn ensure_carry(conn: &Connection, now: NaiveDateTime) -> rusqlite::Result<i
     let mut n = 0;
     if let Some(prev) = prev {
         let mut st = conn.prepare(
-            "SELECT id, section, text, carry_count, item_id FROM plan_lines
+            "SELECT id, section, text, carry_count, item_id, auto FROM plan_lines
              WHERE week = ?1 AND deleted = 0 AND done = 0 ORDER BY pos, id",
         )?;
-        let old: Vec<(i64, String, String, i64, Option<i64>)> = st
-            .query_map([&prev], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        let old: Vec<(i64, String, String, i64, Option<i64>, i64)> = st
+            .query_map([&prev], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        for (id, section, text, count, item_id) in old {
+        for (id, section, text, count, item_id, auto) in old {
             // 这周已经提前写了同样的一行就不重复带
             let exists: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM plan_lines WHERE week = ?1 AND section = ?2 AND text = ?3 AND deleted = 0",
@@ -196,9 +200,9 @@ pub fn ensure_carry(conn: &Connection, now: NaiveDateTime) -> rusqlite::Result<i
             }
             let pos = next_pos(conn, &cur, &section)?;
             conn.execute(
-                "INSERT INTO plan_lines (week, section, text, pos, carried_from, carry_count, item_id, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![cur, section, text, pos, id, count + 1, item_id, fmt_dt(now)],
+                "INSERT INTO plan_lines (week, section, text, pos, carried_from, carry_count, item_id, auto, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![cur, section, text, pos, id, count + 1, item_id, auto, fmt_dt(now)],
             )?;
             // 提醒跟着最新的那一行走
             conn.execute("UPDATE plan_lines SET item_id = NULL WHERE id = ?1", [id])?;
@@ -322,9 +326,16 @@ pub fn set_done(conn: &Connection, id: i64, done: bool, now: NaiveDateTime) -> r
     Ok(())
 }
 
+fn auto_of(conn: &Connection, id: i64) -> rusqlite::Result<i64> {
+    Ok(conn.query_row("SELECT auto FROM plan_lines WHERE id = ?1", [id], |r| r.get(0)).optional()?.unwrap_or(0))
+}
+
 /// 删除（可以撤销）。设的提醒还没完成的一起删掉。
+/// 同步进来的行只从计划里拿掉，待办本身不动（还记着是哪条，这周不会再同步进来）。
 pub fn delete(conn: &Connection, id: i64) -> rusqlite::Result<()> {
-    clear_remind(conn, id)?;
+    if auto_of(conn, id)? == 0 {
+        clear_remind(conn, id)?;
+    }
     conn.execute("UPDATE plan_lines SET deleted = 1 WHERE id = ?1", [id])?;
     Ok(())
 }
@@ -359,8 +370,11 @@ pub fn set_remind(conn: &Connection, id: i64, due: NaiveDateTime, now: NaiveDate
     Ok(item_id)
 }
 
-/// 取消这一行的提醒：还没完成的那条待办删掉。
+/// 取消这一行的提醒：还没完成的那条待办删掉。（同步进来的行是用户自己的待办，不删）
 pub fn clear_remind(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    if auto_of(conn, id)? != 0 {
+        return Ok(());
+    }
     if let Some(item) = item_of(conn, id)? {
         if db::get(conn, item)?.map(|i| !i.done).unwrap_or(false) {
             db::delete(conn, item)?;
@@ -386,8 +400,129 @@ pub fn on_item_reopen(conn: &Connection, item: i64) -> rusqlite::Result<()> {
 }
 
 pub fn on_item_deleted(conn: &Connection, item: i64) -> rusqlite::Result<()> {
+    // 同步建的、还没做完的行跟着拿掉（撤销删除后下次同步会再加回来）
+    conn.execute("DELETE FROM plan_lines WHERE item_id = ?1 AND auto = 1 AND done = 0", [item])?;
     conn.execute("UPDATE plan_lines SET item_id = NULL WHERE item_id = ?1", [item])?;
     Ok(())
+}
+
+// ---------- 分类里的待办自动同步进本周计划 ----------
+
+fn norm(s: &str) -> String {
+    s.replace("本周", "").replace("客户", "").chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase()
+}
+
+/// 分类对应哪一栏：去掉「本周」「客户」和空格后名字一样就算（「待付款」↔「待付款客户」、「待发货」↔「本周待发货」）
+pub fn section_for(category: &str, sections: &[String]) -> Option<String> {
+    let c = norm(category);
+    if c.is_empty() {
+        return None;
+    }
+    sections.iter().find(|s| norm(s) == c).cloned()
+}
+
+/// 把分类能对上某一栏的待办同步进本周计划：
+/// 这周（周一到周日）有日期的、以前没做完拖到现在的、以前的日期但这周做完的。
+/// 已经有一行对着这条待办就只同步字和完成状态；栏目里有一样字的行就对上它；否则加一行。
+/// 同步建的行，待办不再符合（改了分类、挪到别的周）又还没做完的，拿掉。返回有没有变化。
+/// categories：设置里的分类（同步的行被拖到了别的、不对应分类的栏目，就留在那里）
+pub fn sync(conn: &Connection, sections: &[String], categories: &[String], now: NaiveDateTime) -> rusqlite::Result<bool> {
+    let mon = monday(now.date());
+    let week = week_key(mon);
+    let start = format!("{} 00:00:00", mon.format("%Y-%m-%d"));
+    let end = format!("{} 00:00:00", (mon + Duration::days(7)).format("%Y-%m-%d"));
+    let mut st = conn.prepare(
+        "SELECT id, title, category, done, done_at FROM items
+         WHERE category != '' AND kind != 'none' AND due_at IS NOT NULL AND due_at < ?2
+           AND (due_at >= ?1 OR done = 0 OR done_at >= ?1)
+         ORDER BY due_at, id",
+    )?;
+    let items: Vec<(i64, String, String, bool, Option<String>)> = st
+        .query_map(params![start, end], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut changed = false;
+    let mut want = std::collections::HashSet::new();
+    for (item, title, cat, done, done_at) in items {
+        let Some(sec) = section_for(&cat, sections) else { continue };
+        want.insert(item);
+        let line: Option<(i64, String, String, bool, bool, i64)> = conn
+            .query_row(
+                "SELECT id, section, text, done, deleted, auto FROM plan_lines WHERE week = ?1 AND item_id = ?2
+                 ORDER BY deleted, id LIMIT 1",
+                params![week, item],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get::<_, i64>(4)? != 0, r.get(5)?)),
+            )
+            .optional()?;
+        let done_t = done_at.clone().unwrap_or_else(|| fmt_dt(now));
+        match line {
+            // 自己从计划里删掉的，这周不再加回来
+            Some((_, _, _, _, true, _)) => {}
+            Some((id, lsec, text, ldone, false, auto)) => {
+                if auto == 1 && text != title {
+                    conn.execute("UPDATE plan_lines SET text = ?2 WHERE id = ?1", params![id, clean(&title)])?;
+                    changed = true;
+                }
+                let lsec_is_cat = categories.iter().any(|c| section_for(c, std::slice::from_ref(&lsec)).is_some());
+                if auto == 1 && lsec != sec && lsec_is_cat {
+                    let pos = next_pos(conn, &week, &sec)?;
+                    conn.execute("UPDATE plan_lines SET section = ?2, pos = ?3 WHERE id = ?1", params![id, sec, pos])?;
+                    changed = true;
+                }
+                if ldone != done {
+                    if done {
+                        conn.execute("UPDATE plan_lines SET done = 1, done_at = ?2 WHERE id = ?1", params![id, done_t])?;
+                    } else {
+                        conn.execute("UPDATE plan_lines SET done = 0, done_at = NULL WHERE id = ?1", [id])?;
+                    }
+                    changed = true;
+                }
+            }
+            None => {
+                let same: Option<i64> = conn
+                    .query_row(
+                        "SELECT id FROM plan_lines WHERE week = ?1 AND section = ?2 AND text = ?3 AND item_id IS NULL AND deleted = 0
+                         ORDER BY id LIMIT 1",
+                        params![week, sec, clean(&title)],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                match same {
+                    Some(id) => {
+                        conn.execute("UPDATE plan_lines SET item_id = ?2, auto = 2 WHERE id = ?1", params![id, item])?;
+                        if done {
+                            conn.execute("UPDATE plan_lines SET done = 1, done_at = ?2 WHERE id = ?1", params![id, done_t])?;
+                        } else {
+                            conn.execute("UPDATE plan_lines SET done = 0, done_at = NULL WHERE id = ?1", [id])?;
+                        }
+                    }
+                    None => {
+                        let pos = next_pos(conn, &week, &sec)?;
+                        conn.execute(
+                            "INSERT INTO plan_lines (week, section, text, pos, done, done_at, item_id, auto, created_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)",
+                            params![week, sec, clean(&title), pos, done as i64, if done { Some(done_t) } else { None }, item, fmt_dt(now)],
+                        )?;
+                    }
+                }
+                changed = true;
+            }
+        }
+    }
+    // 不再符合的：同步建的、没做完的拿掉；对上的自己写的行只是不再对着那条待办
+    let mut st = conn.prepare("SELECT id, item_id, auto FROM plan_lines WHERE week = ?1 AND auto != 0 AND done = 0 AND deleted = 0")?;
+    let lines: Vec<(i64, Option<i64>, i64)> = st.query_map([&week], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    for (id, item, auto) in lines {
+        if item.map(|i| want.contains(&i)).unwrap_or(false) {
+            continue;
+        }
+        if auto == 1 {
+            conn.execute("DELETE FROM plan_lines WHERE id = ?1", [id])?;
+        } else {
+            conn.execute("UPDATE plan_lines SET item_id = NULL, auto = 0 WHERE id = ?1", [id])?;
+        }
+        changed = true;
+    }
+    Ok(changed)
 }
 
 // ---------- 栏目 ----------
@@ -709,5 +844,69 @@ mod tests {
         move_line(&c, ids[0], "B", None).unwrap();
         assert_eq!(order("A"), ["二", "三"]);
         assert_eq!(order("B"), ["一"]);
+    }
+
+    #[test]
+    fn category_items_sync_into_week() {
+        let c = mem();
+        let now = t("2026-12-02 10:00");
+        let secs = s(&["重点跟进客户", "待付款客户", "待发货", "开发 & 激活"]);
+        let cats = s(&["待发货", "待付款", "客户跟进"]);
+        assert_eq!(section_for("待付款", &secs).as_deref(), Some("待付款客户"));
+        assert_eq!(section_for("客户跟进", &secs), None);
+        let mk = |title: &str, cat: &str, due: &str| {
+            let p = plan_for(Kind::Remind, Some(t(due)), now);
+            let id = db::insert(&c, title, title, &p, now).unwrap();
+            db::user_update(&c, id, title, cat, &p, now).unwrap();
+            id
+        };
+        let ship = mk("BY-AV-261127-DL", "待发货", "2026-12-03 09:00");
+        let pay = mk("GB-LC 尾款", "待付款", "2026-12-04 12:00");
+        let _next = mk("IL-SLA-261127-FT", "待发货", "2026-12-07 09:00"); // 下周，不进
+        let _other = mk("JO-PINE", "客户跟进", "2026-12-03 09:00"); // 对不上栏目，不进
+        let late = mk("NL-MYL-261019-HW", "待发货", "2026-11-25 09:00"); // 以前没做完的，进
+        // 自己已经写过一样的一行：对上它，不重复加
+        add(&c, "2026-11-30", "待付款客户", &s(&["GB-LC 尾款"]), None, now).unwrap();
+        assert!(sync(&c, &secs, &cats, now).unwrap());
+        assert!(!sync(&c, &secs, &cats, now).unwrap());
+        let got = |c: &Connection| lines_of(c, "2026-11-30").unwrap().into_iter().map(|l| (l.section, l.text, l.done, l.auto)).collect::<Vec<_>>();
+        assert_eq!(
+            got(&c),
+            vec![
+                ("待付款客户".into(), "GB-LC 尾款".into(), false, 2),
+                ("待发货".into(), "NL-MYL-261019-HW".into(), false, 1),
+                ("待发货".into(), "BY-AV-261127-DL".into(), false, 1),
+            ]
+        );
+        // 待办完成 → 行划掉；行打勾 → 待办完成
+        db::complete(&c, ship, now).unwrap();
+        on_item_done(&c, ship, now).unwrap();
+        let l = lines_of(&c, "2026-11-30").unwrap();
+        assert!(l[2].done);
+        set_done(&c, l[1].id, true, now).unwrap();
+        assert!(db::get(&c, late).unwrap().unwrap().done);
+        // 以前的日期、这周做完的还留着
+        sync(&c, &secs, &cats, now).unwrap();
+        assert_eq!(lines_of(&c, "2026-11-30").unwrap().len(), 3);
+        // 改名跟着改；挪到下周的拿掉；自己写的那行只是不再对着
+        c.execute("UPDATE items SET title = 'GB-LC 尾款 30%', due_at = '2026-12-08 09:00:00' WHERE id = ?1", [pay]).unwrap();
+        let ship2 = mk("SG-DLX 发货", "待发货", "2026-12-05 09:00");
+        sync(&c, &secs, &cats, now).unwrap();
+        let g = got(&c);
+        assert_eq!(g[0], ("待付款客户".into(), "GB-LC 尾款".into(), false, 0));
+        assert_eq!(g.len(), 4);
+        // 从计划里删掉同步的一行：待办还在，也不再加回来
+        let id2 = lines_of(&c, "2026-11-30").unwrap().into_iter().find(|l| l.item_id == Some(ship2)).unwrap().id;
+        delete(&c, id2).unwrap();
+        assert!(db::get(&c, ship2).unwrap().is_some());
+        assert!(!sync(&c, &secs, &cats, now).unwrap());
+        assert_eq!(lines_of(&c, "2026-11-30").unwrap().len(), 3);
+        // 待办删掉：同步的行跟着拿掉
+        let ship3 = mk("ZZ-001 发货", "待发货", "2026-12-06 09:00");
+        sync(&c, &secs, &cats, now).unwrap();
+        assert_eq!(lines_of(&c, "2026-11-30").unwrap().len(), 4);
+        db::delete(&c, ship3).unwrap();
+        on_item_deleted(&c, ship3).unwrap();
+        assert_eq!(lines_of(&c, "2026-11-30").unwrap().len(), 3);
     }
 }
