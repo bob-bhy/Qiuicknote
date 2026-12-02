@@ -37,6 +37,7 @@ function detailPanel(it) {
   const doneN = subs.filter((x) => x.done).length;
   let h = `<div class="detail" data-id="${it.id}">`;
   h += `<textarea class="note-input" rows="${Math.min(8, Math.max(2, (d.item.note.match(/\n/g) || []).length + 1))}" placeholder="备注：联系人、报价单号、注意事项……（自动保存）" maxlength="5000">${esc(d.item.note)}</textarea>`;
+  h += logSection(d);
   h += `<div class="d-sec">${icon('list')}<span>子任务</span>${subs.length ? `<span class="n">${doneN} / ${subs.length}</span>` : ''}</div>`;
   h += '<div class="subs">' + subs.map((x) => `<div class="sub ${x.done ? 'done' : ''}" data-sid="${x.id}">
       <button class="sub-check" data-act="d-sub-toggle" title="${x.done ? '取消勾选' : '做完了'}">${icon('check')}</button>
@@ -82,7 +83,7 @@ function afterDetailRender() {
 function detailBusy() {
   const ae = document.activeElement;
   if (!ae || !ae.closest || !ae.closest('.detail')) return false;
-  if (ae.classList.contains('note-input') || ae.classList.contains('sub-edit')) return true;
+  if (ae.classList.contains('note-input') || ae.classList.contains('sub-edit') || ae.classList.contains('log-edit')) return true;
   return !!(ae.value || '').trim();
 }
 

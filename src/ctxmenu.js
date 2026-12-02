@@ -75,6 +75,14 @@ function rowBtn(rowEl, act) {
   return rowEl && rowEl.isConnected ? rowEl.querySelector(`[data-act="${act}"]`) : null;
 }
 
+// 右键「已跟进」「等回复」：列表上的直接打开面板；日历格子里的先选中那天
+async function openFollowFrom(rowEl, it, mode) {
+  if (!(rowEl && rowEl.closest('#list .box')) && state.view === 'calendar' && it.due_at) state.calSel = it.due_at.slice(0, 10);
+  ITEM_CACHE.set(it.id, it);
+  state.followId = null;
+  await openFollow(it.id, mode);
+}
+
 function itemMenu(it, rowEl) {
   const id = it.id;
   const press = (act, fallback) => async () => {
@@ -154,6 +162,8 @@ function itemMenu(it, rowEl) {
         { label: '不定时间（放进待安排）', icon: 'inbox', fn: () => setDue('') },
       ],
     },
+    { label: '已跟进…', icon: 'reply', kbd: 'F', fn: () => openFollowFrom(rowEl, it, 'follow') },
+    { label: it.wait_on ? `等${it.wait_on}回复…` : '等回复…', icon: 'hourglass', kbd: 'W', fn: () => openFollowFrom(rowEl, it, 'wait') },
     { label: '推到明天', icon: 'arrowRight', kbd: 'T', fn: press('tomorrow', async () => { await invoke('snooze_item', { id, mode: 'tomorrow' }); toast('已推到明天'); }) },
     {
       label: '设分类', icon: 'layers', sub: [

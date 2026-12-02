@@ -11,6 +11,7 @@ const { listen } = window.__TAURI__.event;
 const VIEWS = [
   ['today', '今天', 'sun'],
   ['next7', '未来7天', 'week7'],
+  ['waiting', '等回复', 'hourglass'],
   ['plan', '本周计划', 'target'],
   ['upcoming', '未来', 'upcoming'],
   ['calendar', '日历', 'calendar'],
@@ -27,6 +28,7 @@ const SUBTITLE = {
   next7: () => { const a = new Date(); const b = new Date(a.getFullYear(), a.getMonth(), a.getDate() + 6); return `今天到 ${b.getMonth() + 1}月${b.getDate()}日，一天一天排好`; },
   upcoming: () => '明天及以后定了时间的待办，按日期排好',
   later: () => '还没定时间的待办都在这里，想好时间再设置',
+  waiting: () => '自己这边做完了、在等客户或其他部门的事。不占今天，到了那天自动回到今天',
   all: () => '所有没完成的待办',
   done: () => '最近完成的事',
 };
@@ -210,7 +212,7 @@ async function renderSide() {
   const [c, s] = await Promise.all([invoke('counts'), invoke('stats', { start: heatStart() })]);
   state.counts = c;
   state.stats = s;
-  const num = { today: c.today, next7: c.next7, upcoming: c.upcoming, later: c.later, plan: c.plan_total ? `${c.plan_done} / ${c.plan_total}` : 0 };
+  const num = { today: c.today, next7: c.next7, waiting: c.waiting, upcoming: c.upcoming, later: c.later, plan: c.plan_total ? `${c.plan_done} / ${c.plan_total}` : 0 };
   const isActive = (k) => (state.view === k && !state.category && !state.query ? 'active' : '');
   let h = `<div class="brand"><div class="logo">${icon('check')}</div><span>随手记</span></div>`;
   for (const [k, label, ic] of VIEWS) {
@@ -358,7 +360,7 @@ function renderHead() {
   if (state.view === 'today' && !state.query && !state.category && state.counts && state.todayLeft != null) extra = todayProgress(state.counts.done_today, state.todayLeft);
   if (canMulti()) extra += headTools();
   headEl.innerHTML = `<h1>${title}</h1>${sub ? `<span class="sub">${sub}</span>` : ''}${extra}`;
-  $('composer').classList.toggle('hidden', ['settings', 'done', 'review', 'plan'].includes(state.view) && !state.query);
+  $('composer').classList.toggle('hidden', ['settings', 'done', 'review', 'plan', 'waiting'].includes(state.view) && !state.query);
   setPlaceholder();
 }
 
@@ -398,6 +400,7 @@ function row(it, timeOnly = false) {
     meta += `<button class="when ${od ? 'red' : review ? 'warn' : ''}" data-act="edit" title="修改时间">${icon('clock')}${esc(when)}${od ? ' · ' + overdueText(it) : ''}</button>`;
     if (review) meta += '<span class="warn-note">请确认时间</span>';
   }
+  meta += followChips(it);
   if (it.repeat && !it.done) meta += `<span class="rep" title="完成后自动排下一次">${icon('repeat')}${esc(repeatLabel(it.repeat))}</span>`;
   if (it.category) meta += `<span class="cat"><i class="dot" style="--c:${catColor(catIndex(it.category))}"></i>${esc(it.category)}</span>`;
   if (it.ai_status === 'pending') meta += `<span class="ai">${icon('sparkle')}AI 整理中</span>`;
@@ -412,6 +415,7 @@ function row(it, timeOnly = false) {
   const acts = it.done
     ? actBtn('d-open', 'note', '备注、子任务、附件') + actBtn('reopen', 'undo', '恢复成没完成') + del
     : actBtn('pin', 'pin', it.pinned ? '取消置顶' : '置顶', it.pinned ? 'on' : '') +
+      actBtn('fu-follow', 'reply', '已跟进：记一句，选下次什么时候再看（F）') + actBtn('fu-wait', 'hourglass', '等回复：在等客户或其他部门，不占今天（W）') +
       actBtn('tomorrow', 'arrowRight', '推到明天') + actBtn('d-open', 'note', '备注、子任务、附件') + actBtn('edit', 'edit', '改时间和分类') + del;
   let h = `<div class="${cls}" data-id="${it.id}">
     <button class="check" data-act="${it.done ? 'reopen' : 'done'}" title="${it.done ? '恢复' : '完成'}">${icon('check')}</button>
@@ -419,6 +423,7 @@ function row(it, timeOnly = false) {
   if (it.found && it.found.length) h += `<div class="found">${it.found.map((f) => `<span>${esc(f)}</span>`).join('')}</div>`;
   if (state.detailId === it.id) h += detailPanel(it);
   if (state.editing === it.id) h += editForm(it);
+  if (state.followId === it.id && !it.done) h += followPanel(it);
   return h + `</div><div class="acts ${state.confirmDel === it.id ? 'show' : ''}">${acts}</div></div>`;
 }
 
@@ -615,6 +620,7 @@ function emptyState() {
     today: ['sun', '今天没有要做的事', '在上面记一条，或在任何地方按快捷键随手记'],
     upcoming: ['upcoming', '还没有排了时间的待办', '记的时候说上时间，比如「下周三给 GB-LC 报价」'],
     later: ['inbox', '待安排是空的', '没写时间的待办会放在这里'],
+    waiting: ['hourglass', '没有在等回复的事', '在等客户付款、采购核价、货代报价时，点一条待办上的「等回复」，它就不占今天了'],
     done: ['checkCircle', '还没有完成的事', ''],
   }[state.query || state.category ? 'x' : state.view] || [state.query ? 'search' : 'layers', state.query ? '没有找到' : '这里是空的', state.query ? '换个关键词试试，比如单号的一部分' : ''];
   return `<div class="empty">${icon(e[0])}<div class="t1">${e[1]}</div><div>${e[2]}</div></div>`;
@@ -630,7 +636,7 @@ function banners() {
   }
   if (state.hotkeyError) h += `<div class="banner">${icon('bell')}<div class="grow">${esc(state.hotkeyError)} <a data-act="go-settings">去设置</a></div></div>`;
   if (!hasKey() && ['today', 'next7', 'upcoming', 'later'].includes(state.view) && !state.query) {
-    h += `<div class="banner">${icon('sparkle')}<div class="grow">还没设置 AI：现在按本地规则识别时间，标题就是原话。<a data-act="go-settings">去设置 AI</a></div></div>`;
+    h += `<div class="banner">${icon('sparkle')}<div class="grow">还没设置 AI：现在按本地规则识别时间、去掉标题里的时间话。<a data-act="go-settings">去设置 AI</a></div></div>`;
   }
   return h;
 }
@@ -672,6 +678,7 @@ async function renderList() {
   else if (!shown.length) h += dayEmpty();
   else if (view === 'today' && !state.category) h += todayGroups(shown);
   else if (view === 'next7') h += next7Groups(shown);
+  else if (view === 'waiting' && !state.category) h += waitingGroups(shown);
   else if ((view === 'upcoming' || view === 'all') && !state.query) h += byDay(shown);
   else h += box(shown);
   listEl.innerHTML = h;
@@ -682,8 +689,8 @@ async function renderList() {
 let openPanels = new Set();
 function revealPanels() {
   const now = new Set();
-  listEl.querySelectorAll('.item[data-id] .edit, .item[data-id] .detail').forEach((p) => {
-    const key = (p.classList.contains('edit') ? 'e' : 'd') + p.closest('.item').dataset.id;
+  listEl.querySelectorAll('.item[data-id] .edit, .item[data-id] .detail, .item[data-id] .follow').forEach((p) => {
+    const key = (p.classList.contains('edit') ? 'e' : p.classList.contains('follow') ? 'f' + state.followMode : 'd') + p.closest('.item').dataset.id;
     now.add(key);
     if (!openPanels.has(key)) p.classList.add('reveal');
   });
@@ -694,6 +701,7 @@ function afterRender() {
   syncMulti();
   revealPanels();
   afterDetailRender();
+  afterFollowRender();
   animateRings(listEl);
   const ti = listEl.querySelector('.title-input');
   if (ti) { ti.focus(); ti.setSelectionRange(ti.value.length, ti.value.length); }
@@ -708,6 +716,10 @@ async function refresh() {
   renderOnTop();
   // 正在改的时候不刷新，免得输入的内容被冲掉
   if (state.editing !== null || state.titleEdit !== null) return;
+  // 「已跟进 / 等回复」面板里正在写一句的，也不刷新
+  const fu = listEl.querySelector('.fu-input');
+  if (state.followId !== null && fu && fu.value.trim()) return;
+  if (state.logEdit !== null && listEl.querySelector('.log-edit')) return;
   if (detailBusy()) return;
   // 周计划正在写的一行、正在设的提醒，也不刷新
   const pin = listEl.querySelector('.plan-input');
@@ -765,6 +777,12 @@ document.querySelector('.page').addEventListener('click', async (e) => {
   }
   if (act === 'plan-draft' || act.startsWith('draft-')) {
     try { await draftAction(act); } catch (err) { toast(String(err), true); }
+    return;
+  }
+  if (act.startsWith('fu-')) {
+    const itemEl = btn.closest('.item');
+    const id = itemEl ? Number(itemEl.dataset.id) : state.detailId;
+    try { await followAction(act, btn, id); } catch (err) { toast(String(err), true); renderList(); }
     return;
   }
   if (act.startsWith('d-')) {
@@ -915,7 +933,7 @@ async function updatePreview() {
   if (!v) { previewEl.innerHTML = ''; return; }
   const kind = await invoke('input_intent', { raw: v });
   const html = kind === 'new'
-    ? previewText(await invoke('preview_item', { raw: v, onDate: state.view === 'calendar' ? state.calSel : dayFilterDate() })) +
+    ? previewText({ ...(await invoke('preview_item', { raw: v, onDate: state.view === 'calendar' ? state.calSel : dayFilterDate() })), ...(state.category && !state.query ? { category: null } : {}) }) +
       (state.category && !state.query ? `<span class="pv-cat"><i class="dot" style="--c:${catColor(catIndex(state.category))}"></i>归到「${esc(state.category)}」</span>` : '')
     : intentPreview(kind);
   if (quick.value.trim() === v) previewEl.innerHTML = html;
@@ -1112,7 +1130,7 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key === 'Escape') {
     // Esc：收起展开的详情、改时间、确认删除，取消多选。备注里按 Esc 也收起（已经自动保存）
     const t = e.target;
-    const inPanel = t.closest && t.closest('.detail, .edit');
+    const inPanel = t.closest && t.closest('.detail, .edit, .follow');
     if (typing && !inPanel) return;
     if (collapseOpen()) { e.preventDefault(); if (inPanel) t.blur(); }
   } else if (mod && key === 'a' && !typing && canMulti()) {
@@ -1203,6 +1221,11 @@ function renderSettings() {
       </div>
       <div id="s-cat-msg" class="msg"></div>
     </section>
+    <section data-tab="todo">
+      <h3>${icon('hourglass')}等回复</h3>
+      <p class="desc">点一条待办上的「等回复」时，除了「客户」「其他部门」，还能一键选这些（用逗号或空格隔开）。等回复的待办不占今天，到了那天自动回到今天。</p>
+      <div class="row"><label>等谁</label><input id="s-wait-tags" value="${esc((draft.wait_tags || []).join('，'))}" placeholder="采购，财务，货代，技术，供应商" /></div>
+    </section>
     <section data-tab="assist">
       <h3>${icon('sparkle')}AI 助手</h3>
       <p class="desc">每天早上的简报、拖延提醒、起草周计划、语音记一条。设置了 AI 由 AI 来写；没设置也会按本地规则提醒你。</p>
@@ -1257,7 +1280,7 @@ function renderSettings() {
         ${opt ? `<button class="btn sm ghost" data-hk-clear="${id}" ${v ? '' : 'disabled'}>不用</button>` : ''}</div></div>`).join('')}
       <div id="s-hk-msg" class="msg" style="margin:-4px 0 8px 106px"></div>
       <div class="row"><label>主窗口里</label><div class="keys"><span><span class="kbd">/</span> 或 <span class="kbd">${IS_MAC ? '⌘' : 'Ctrl'} N</span> 记一条</span><span><span class="kbd">${IS_MAC ? '⌘' : 'Ctrl'} F</span> 搜索</span><span><span class="kbd">Esc</span> 取消</span></div></div>
-      <div class="row"><label>列表里</label><div class="keys"><span><span class="kbd">↑</span> <span class="kbd">↓</span> 选一条</span><span><span class="kbd">空格</span> 完成</span><span><span class="kbd">T</span> 推到明天</span><span><span class="kbd">E</span> 改时间</span><span><span class="kbd">D</span> 详情</span><span><span class="kbd">P</span> 置顶</span></div></div>
+      <div class="row"><label>列表里</label><div class="keys"><span><span class="kbd">↑</span> <span class="kbd">↓</span> 选一条</span><span><span class="kbd">空格</span> 完成</span><span><span class="kbd">F</span> 已跟进</span><span><span class="kbd">W</span> 等回复</span><span><span class="kbd">T</span> 推到明天</span><span><span class="kbd">E</span> 改时间</span><span><span class="kbd">D</span> 详情</span><span><span class="kbd">P</span> 置顶</span></div></div>
       <div class="row"><label>拖一拖</label><div class="keys"><span>把待办拖到左边的「今天」「未来」「待安排」、某个分类或日历上的一天，就改到那里</span><span>周计划的一行可以上下拖着排顺序</span></div></div>
       <div class="row top"><label>桌面小窗</label><div class="checks">
         <label class="switch-row"><input id="s-widget" type="checkbox" ${state.settings.widget_on ? 'checked' : ''} />在桌面角落显示今天的待办和在小窗里记的，可以直接打勾、直接记一条</label>
@@ -1471,6 +1494,7 @@ function readDraft() {
   draft.wrapup_on = $('s-wrap').checked;
   draft.wrapup_time = $('s-wrap-time').value || '18:00';
   draft.wrapup_weekend = $('s-wrap-wk').checked;
+  draft.wait_tags = [...new Set($('s-wait-tags').value.split(/[，,、\s]+/).map((t) => t.trim().slice(0, 10)).filter(Boolean))].slice(0, 12);
   const sd = parseInt($('s-stale').value, 10);
   draft.stale_days = sd >= 1 && sd <= 90 ? sd : 7;
 }

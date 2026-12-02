@@ -34,6 +34,12 @@ pub struct Item {
     pub prio: String,
     pub prio_why: String,
     pub prio_src: String,
+    /// 0.23.0：在等谁回复（客户、其他部门、采购……），空的是没在等
+    pub wait_on: String,
+    /// 从什么时候开始等的
+    pub wait_since: Option<String>,
+    /// 跟进记录有几条
+    pub follow_count: i64,
 }
 
 const SCHEMA: &str = "
@@ -81,6 +87,8 @@ pub(crate) fn init(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(crate::assist::SCHEMA)?;
     // 0.9.0：子任务、附件
     conn.execute_batch(crate::detail::SCHEMA)?;
+    // 0.23.0：跟进记录
+    conn.execute_batch(crate::follow::SCHEMA)?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version < 1 {
         // 0.2.0：置顶
@@ -133,6 +141,16 @@ pub(crate) fn init(conn: &Connection) -> rusqlite::Result<()> {
         }
         conn.execute_batch("PRAGMA user_version = 7;")?;
     }
+    if version < 8 {
+        // 0.23.0：等回复（在等谁、从什么时候开始等）
+        if conn.prepare("SELECT wait_on FROM items LIMIT 0").is_err() {
+            conn.execute_batch(
+                "ALTER TABLE items ADD COLUMN wait_on TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE items ADD COLUMN wait_since TEXT;",
+            )?;
+        }
+        conn.execute_batch("PRAGMA user_version = 8;")?;
+    }
     Ok(())
 }
 
@@ -165,6 +183,9 @@ fn from_row(r: &Row) -> rusqlite::Result<Item> {
         prio: String::new(),
         prio_why: String::new(),
         prio_src: String::new(),
+        wait_on: r.get("wait_on")?,
+        wait_since: r.get("wait_since")?,
+        follow_count: 0,
     })
 }
 
@@ -204,6 +225,10 @@ fn fill_counts(conn: &Connection, items: &mut [Item]) -> rusqlite::Result<()> {
         if let Some(&(d, t, a)) = m.get(&it.id) {
             (it.sub_done, it.sub_total, it.attach_count) = (d, t, a);
         }
+    }
+    let f = crate::follow::counts_for(conn, &ids)?;
+    for it in items.iter_mut() {
+        it.follow_count = f.get(&it.id).copied().unwrap_or(0);
     }
     // 没做完的标上优先级
     if items.iter().any(|i| !i.done) {
@@ -261,6 +286,9 @@ pub fn widget_list(conn: &Connection, extra: &[i64], now: NaiveDateTime) -> rusq
     query(conn, &sql, vec![tomorrow, fmt_dt(day0)])
 }
 
+/// 「不是还没到日子的等回复」（带一个参数：明天 0 点）
+const NOT_WAITING: &str = "(wait_on = '' OR due_at IS NULL OR due_at < ?)";
+
 /// 主窗口的列表。view: today / upcoming / later / all / done / search
 /// - today：今天到期的、已过期的，加上置顶的
 /// - upcoming（未来）：所有有时间的待办，按时间排
@@ -285,14 +313,21 @@ pub fn list(
             order = "pinned DESC, COALESCE(due_at, '9999') ASC";
         }
         "next7" => {
-            // 未来 7 天：已过期的 + 今天起 7 天内（今天到第 7 天的 24 点前）
-            where_.push("done = 0 AND kind != 'none' AND due_at < ?".into());
+            // 未来 7 天：已过期的 + 今天起 7 天内（今天到第 7 天的 24 点前）；还没到日子的等回复不放这里
+            where_.push(format!("done = 0 AND kind != 'none' AND due_at < ? AND {NOT_WAITING}"));
             args.push(fmt_dt(day0 + Duration::days(7)));
+            args.push(tomorrow);
             order = "due_at ASC, pinned DESC";
         }
         "upcoming" | "week" => {
-            where_.push("done = 0 AND kind != 'none' AND due_at IS NOT NULL".into());
+            where_.push(format!("done = 0 AND kind != 'none' AND due_at IS NOT NULL AND {NOT_WAITING}"));
+            args.push(tomorrow);
             order = "due_at ASC, pinned DESC";
+        }
+        "waiting" => {
+            // 等回复：在等别人的，先到日子的在前
+            where_.push("done = 0 AND wait_on != ''".into());
+            order = "COALESCE(due_at, '9999') ASC, id ASC";
         }
         "later" => {
             where_.push("done = 0 AND (kind = 'none' OR due_at IS NULL)".into());
@@ -337,6 +372,8 @@ pub struct Counts {
     /// 未来 7 天（含今天和已过期的）
     pub next7: i64,
     pub later: i64,
+    /// 等回复的（含已经到日子回到今天的）
+    pub waiting: i64,
     /// 每个分类下没完成的条数
     pub categories: std::collections::BTreeMap<String, i64>,
 }
@@ -356,10 +393,14 @@ pub fn counts(conn: &Connection, now: NaiveDateTime) -> rusqlite::Result<Counts>
         plan_done,
         plan_total,
         done_today: one("SELECT COUNT(*) FROM items WHERE done = 1 AND done_at >= ?", vec![fmt_dt(day0)])?,
-        today: one("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at < ?", vec![tomorrow])?,
+        today: one("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at < ?", vec![tomorrow.clone()])?,
         overdue: overdue_count(conn, now)?,
-        upcoming: one("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at IS NOT NULL", vec![])?,
-        next7: one("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at < ?", vec![fmt_dt(day0 + Duration::days(7))])?,
+        upcoming: one(&format!("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at IS NOT NULL AND {NOT_WAITING}"), vec![tomorrow.clone()])?,
+        next7: one(
+            &format!("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at < ? AND {NOT_WAITING}"),
+            vec![fmt_dt(day0 + Duration::days(7)), tomorrow.clone()],
+        )?,
+        waiting: one("SELECT COUNT(*) FROM items WHERE done = 0 AND wait_on != ''", vec![])?,
         later: one("SELECT COUNT(*) FROM items WHERE done = 0 AND (kind = 'none' OR due_at IS NULL)", vec![])?,
         categories,
     })

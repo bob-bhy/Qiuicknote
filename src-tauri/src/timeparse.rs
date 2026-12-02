@@ -515,6 +515,182 @@ pub fn describe(p: &Parsed) -> String {
     s
 }
 
+// ---------- 0.23.0：标题去掉时间话，认出优先级、分类 ----------
+
+static RE_FILLER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new("(?:到时候|到时|届时)?(?:请|麻烦)?(?:帮我|记得要|记得|别忘了|别忘记|不要忘了|不要忘记)?(?:提醒我一下|提醒一下|提醒下|提醒我|叫我一下|叫我|通知我)|记得要|记得|别忘了|别忘记|不要忘了|不要忘记")
+        .unwrap()
+});
+static RE_CUTOFF: LazyLock<Regex> = LazyLock::new(|| Regex::new("(截止到|截止|最晚|最迟|(?i:ddl)|(?i:deadline))").unwrap());
+/// 时间说法后面跟着的「前」「之前」「左右」
+static RE_AFTER_TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new("^(之前|以前|前|左右|的时候|时|再|要)").unwrap());
+static RE_HIGH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new("(?:比较|非常|很|特别|十分|挺|超级|超|最|相当|有点)\\s*(?:重要|紧急|着急|急)|紧急|加急|十万火急|急件|急单|优先处理|尽快处理|高优先级?").unwrap()
+});
+static RE_LOW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new("不急|不着急|不重要|不紧急|不赶|慢慢来|低优先级?").unwrap()
+});
+/// 整个小句只是在说「重要」「不急」的，从标题里去掉
+static RE_PRIO_CLAUSE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new("^(?:这个|这件事|这事|此事)?(?:是)?(?:比较|非常|很|特别|十分|挺|超级|超|最|相当|有点)?\\s*(?:重要|紧急|着急|急|加急|不急|不着急|不重要|不紧急|不赶|慢慢来|优先处理|尽快处理)(?:的|了|啊|哦|呀)?$").unwrap()
+});
+static RE_SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
+
+/// 原话里说的优先级：「比较重要」「紧急」是 high，「不急」是 low，没说是 None
+pub fn prio_of(text: &str) -> Option<&'static str> {
+    if RE_LOW.is_match(text) {
+        return Some("low");
+    }
+    if RE_HIGH.is_match(text) {
+        return Some("high");
+    }
+    // 单独一句「重要」「急」
+    let clause = text.split(|c: char| "，,。.；;！!？? ".contains(c)).any(|c| RE_PRIO_CLAUSE.is_match(c.trim()));
+    clause.then_some("high")
+}
+
+/// 原话里直接说了某个分类的名字（「待发货」「待付款」），就归到那个分类；说了好几个取最长的
+pub fn category_of(text: &str, categories: &[String]) -> Option<String> {
+    categories
+        .iter()
+        .filter(|c| !c.trim().is_empty() && text.contains(c.as_str()))
+        .max_by_key(|c| c.chars().count())
+        .cloned()
+}
+
+fn cut(s: &str, re: &Regex) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut last = 0;
+    for m in re.find_iter(s) {
+        out.push_str(&s[last..m.start()]);
+        out.push(' ');
+        let rest = &s[m.end()..];
+        last = m.end() + RE_AFTER_TIME.find(rest.trim_start()).map(|a| rest.len() - rest.trim_start().len() + a.end()).unwrap_or(0);
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
+/// 待办标题：去掉时间、提醒、优先级这些话，剩下要做的事。单号、型号原样保留。
+/// 去完什么都不剩（比如只说了「明天提醒我」），就用原话。
+pub fn clean_title(raw: &str, now: NaiveDateTime) -> String {
+    let p = parse(raw, now);
+    let mut s = raw.trim().to_string();
+    if p.repeat.is_some() {
+        s = crate::repeat::remove(&s);
+    }
+    if p.date.is_some() || p.time.is_some() {
+        for re in [&*RE_REL_TIME, &*RE_YMD, &*RE_MD, &*RE_NDAYS, &*RE_WEEK, &*RE_WEEKEND, &*RE_NEXT_WEEK, &*RE_REL_DAY, &*RE_MONTH_END] {
+            s = cut(&s, re);
+        }
+        s = cut(&s, &RE_COLON);
+        // 「三点」「下午三点半」；「快一点」这种不是时间的不动
+        let mut out = String::new();
+        let mut last = 0;
+        for m in RE_CN_TIME.find_iter(&s.clone()) {
+            let prev = s[..m.start()].chars().last();
+            let own_period = RE_PERIOD.is_match(m.as_str());
+            if !own_period && matches!(prev, Some('快' | '慢' | '早' | '晚' | '多' | '少' | '好' | '有' | '差' | '再')) {
+                continue;
+            }
+            out.push_str(&s[last..m.start()]);
+            out.push(' ');
+            last = m.end();
+        }
+        out.push_str(&s[last..]);
+        s = cut(&out, &RE_PERIOD);
+        if p.date.is_some() {
+            s = cut(&s, &RE_DAY);
+        }
+    }
+    if p.deadline {
+        s = RE_CUTOFF.replace_all(&s, " ").into_owned();
+    }
+    s = RE_FILLER.replace_all(&s, " ").into_owned();
+    // 「比较重要」「不急」单独成句的去掉
+    let mut parts: Vec<String> = Vec::new();
+    let mut buf = String::new();
+    for ch in s.chars() {
+        if "，,。；;！!？?\n".contains(ch) {
+            parts.push(std::mem::take(&mut buf));
+            parts.push(ch.to_string());
+        } else {
+            buf.push(ch);
+        }
+    }
+    parts.push(buf);
+    let mut out = String::new();
+    let mut skip_punct = false;
+    for part in parts {
+        let is_punct = part.chars().count() == 1 && "，,。；;！!？?\n".contains(part.as_str());
+        if is_punct {
+            if !skip_punct {
+                out.push_str(&part);
+            }
+            skip_punct = false;
+            continue;
+        }
+        let t = part.trim();
+        if RE_PRIO_CLAUSE.is_match(t) {
+            skip_punct = true;
+            continue;
+        }
+        out.push_str(&part);
+    }
+    let s = RE_SPACES.replace_all(&out, " ");
+    // 两头的标点、「的」「要」「在」这类断头字去掉；中文之间多出来的空格去掉
+    let junk: &[char] = &[' ', '，', ',', '。', '.', '；', ';', '、', '：', ':', '！', '!', '？', '?', '-', '—', '~', '～'];
+    let mut s = s.trim_matches(junk).to_string();
+    loop {
+        let before = s.clone();
+        for w in ["在", "于", "要", "得", "的", "再", "就", "和", "跟"] {
+            if let Some(r) = s.strip_prefix(w) {
+                // 「得发货」「跟进」这类词不拆开
+                if !(w == "跟" && r.starts_with('进')) && !(w == "要" && r.starts_with('求')) && !(w == "得" && r.starts_with('到')) {
+                    s = r.trim_start_matches(junk).to_string();
+                }
+            }
+        }
+        for w in ["的", "在", "于", "要", "再", "就", "和"] {
+            if let Some(r) = s.strip_suffix(w) {
+                s = r.trim_end_matches(junk).to_string();
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    let s = join_cjk(&s);
+    if s.chars().any(|c| c.is_alphanumeric()) {
+        s
+    } else {
+        raw.trim().to_string()
+    }
+}
+
+/// 只去掉「提醒我」「记得」「比较重要」这类话（不动时间）
+pub fn strip_filler(title: &str) -> String {
+    let s = RE_FILLER.replace_all(title, " ");
+    let s = s.split(|c: char| "，,".contains(c)).filter(|c| !RE_PRIO_CLAUSE.is_match(c.trim())).collect::<Vec<_>>().join("，");
+    let junk: &[char] = &[' ', '，', ',', '。', '、'];
+    let s = join_cjk(RE_SPACES.replace_all(&s, " ").trim_matches(junk));
+    if s.chars().any(|c| c.is_alphanumeric()) { s } else { title.trim().to_string() }
+}
+
+/// 去掉中文字之间多出来的空格（去掉时间话以后留下的）；中文和英文、单号之间的空格保留
+fn join_cjk(s: &str) -> String {
+    let cs: Vec<char> = s.chars().collect();
+    let cjk = |c: char| ('\u{4e00}'..='\u{9fff}').contains(&c) || "，。、：；！？".contains(c);
+    let mut out = String::new();
+    for (i, &c) in cs.iter().enumerate() {
+        if c == ' ' && i > 0 && i + 1 < cs.len() && cjk(cs[i - 1]) && cjk(cs[i + 1]) {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -664,5 +840,40 @@ mod tests {
         // 设置成按今天 17:00：已过 17:00 就是明天 9:00
         let p = plan_with(&parse("提醒我 L-SLA-261126-FT 得发货了", now), now, true);
         assert_eq!(p.due_at, Some(dt("2026-11-30 09:00")));
+    }
+    #[test]
+    fn titles_drop_time_and_reminder_words() {
+        let t = now();
+        let c = |s: &str| clean_title(s, t);
+        assert_eq!(c("FR-NICO-261202-FT 本周五中午提醒我"), "FR-NICO-261202-FT");
+        assert_eq!(c("周五中午提醒我跟进 FR-NICO 的 Fortinet 许可激活情况，比较重要"), "跟进 FR-NICO 的 Fortinet 许可激活情况");
+        assert_eq!(c("GB-LC 这个客户记得要下周三给报价"), "GB-LC 这个客户给报价");
+        assert_eq!(c("IL-SLA 这个客户记得下周二跟进"), "IL-SLA 这个客户跟进");
+        assert_eq!(c("提醒我 L-SLA-261126-FT 得发货了"), "L-SLA-261126-FT 得发货了");
+        assert_eq!(c("明天上午提醒我找采购确认Dell价格"), "找采购确认Dell价格");
+        assert_eq!(c("下午三点给客户打电话"), "给客户打电话");
+        assert_eq!(c("周五前报价给 GB-LC"), "报价给 GB-LC");
+        assert_eq!(c("12月5日 15:30 开会"), "开会");
+        assert_eq!(c("每月5号对账"), "对账");
+        assert_eq!(c("3天后跟进采购"), "跟进采购");
+        // 没有时间的不乱动
+        assert_eq!(c("研究一下 WhatsApp 的数据导出"), "研究一下 WhatsApp 的数据导出");
+        assert_eq!(c("快一点处理"), "快一点处理");
+        // 只说了时间：用原话
+        assert_eq!(c("明天提醒我"), "明天提醒我");
+    }
+
+    #[test]
+    fn priority_words() {
+        assert_eq!(prio_of("周五跟进 FR-NICO，比较重要"), Some("high"));
+        assert_eq!(prio_of("紧急：L-SLA 发货"), Some("high"));
+        assert_eq!(prio_of("这个不急，有空看看"), Some("low"));
+        assert_eq!(prio_of("不紧急"), Some("low"));
+        assert_eq!(prio_of("给 GB-LC 报价"), None);
+        assert_eq!(prio_of("报价，重要"), Some("high"));
+        let cats: Vec<String> = ["待发货", "待付款", "客户跟进"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(category_of("L-SLA-261126-FT 待发货，周五跟进", &cats).as_deref(), Some("待发货"));
+        assert_eq!(category_of("给 GB-LC 报价", &cats), None);
+        assert_eq!(strip_filler("记得给 GB-LC 报价，比较重要"), "给 GB-LC 报价");
     }
 }
