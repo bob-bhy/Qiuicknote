@@ -57,7 +57,7 @@ function planBanner(wk) {
   const n = new Date();
   const lateWeek = n.getDay() === 0 || n.getDay() === 6 || (n.getDay() === 5 && n.getHours() >= 17);
   if (!total) {
-    return `<div class="banner info">${icon('target')}<div class="grow"><b>新的一周，先列一下这周的重点。</b>点每一栏下面的「加一行」，写完按回车接着写下一行；也可以从 Excel 复制一列，直接粘贴进来。${state.planDraft ? '' : ' <a data-act="plan-draft">让 AI 先起草一份</a>'}</div></div>`;
+    return `<div class="banner info">${icon('target')}<div class="grow"><b>新的一周，先列一下这周的重点。</b>点每一栏右上角的 +，写完按回车接着写下一行；也可以从 Excel 复制一列，直接粘贴进来。${state.planDraft ? '' : ' <a data-act="plan-draft">让 AI 先起草一份</a>'}</div></div>`;
   }
   if (lateWeek) {
     return `<div class="banner info">${icon('checkCircle')}<div class="grow"><b>这周快结束了：</b>计划完成了 ${done} / ${total} 项。${done < total ? '没做完的，下周一会自动带到下周。' : '全部完成，辛苦了！'}</div></div>`;
@@ -76,25 +76,30 @@ function remindLabel(s) {
   return `${day} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+// 一行：左边打勾 + 文字（长了就换行），右边一小列弱化的信息（提醒时间、相关待办、来自待办）。
+// 信息只用浅灰小字和小图标，不用彩色标签；鼠标移上去时换成「设提醒 / 删除」。
+// 单号、客户代号整个不断行（不然会在「-」那里折成两半）
+const codeWrap = (t) => esc(t).replace(CODE_RE, (c) => `<span class="code">${c}</span>`);
+
 function planLine(l, related, wkCurrent) {
   const editing = state.planEdit === l.id;
-  let tags = '';
+  let meta = '';
   if (l.moved && !wkCurrent && !l.done) {
     // 往周没做完、已经带到下一周的：提醒和相关待办都看下一周的那一行
-    tags = '<span class="from" title="这一行没做完，已经带到下一周">已带到下周</span>';
+    meta = '<span class="from" title="这一行没做完，已经带到下一周">已带到下周</span>';
   } else if (!l.done) {
+    if (l.carried) meta += l.carry_count >= 2 ? `<span class="from warn" title="已经连续 ${l.carry_count} 周没做完">拖了 ${l.carry_count} 周</span>` : '<span class="from" title="上周没做完，带到了这周">上周带来</span>';
+    const rel = l.auto ? { n: 0 } : related(l);
+    if (rel.n) meta += `<button class="tag" data-act="plan-related" data-code="${esc(rel.code)}" title="待办里提到 ${esc(rel.code)} 的有 ${rel.n} 条，点一下查看">${icon('layers')}${rel.n}</button>`;
     if (l.remind_at) {
       const od = parseDt(l.remind_at) < new Date();
-      tags += `<button class="tag ${od ? 'red' : ''}" data-act="plan-remind" title="${od ? '提醒时间已过' : '到点会提醒你'}，点一下修改">${icon('bell')}${esc(remindLabel(l.remind_at))}</button>`;
+      meta += `<button class="tag ${od ? 'red' : ''}" data-act="plan-remind" title="${od ? '提醒时间已过' : '到点会提醒你'}，点一下修改">${icon('bell')}${esc(remindLabel(l.remind_at))}</button>`;
     }
-    const rel = l.auto ? { n: 0 } : related(l);
-    if (rel.n) tags += `<button class="tag" data-act="plan-related" data-code="${esc(rel.code)}" title="待办里提到 ${esc(rel.code)} 的，点一下查看">${icon('layers')}${rel.n} 条待办</button>`;
-    if (l.auto === 1) tags += '<span class="from sync" title="「待发货」这类分类里的待办，自动同步过来的；两边打勾一起变">来自待办</span>';
-    if (l.carried) tags += l.carry_count >= 2 ? `<span class="from warn" title="已经连续 ${l.carry_count} 周没做完">拖了 ${l.carry_count} 周</span>` : '<span class="from">上周带来</span>';
+    if (l.auto === 1) meta += `<span class="from sync" title="来自待办：「待发货」这类分类里的待办自动同步过来的，两边打勾一起变">${icon('link')}</span>`;
   }
   const text = editing
     ? `<input class="plan-input" data-id="${l.id}" value="${esc(l.text)}" maxlength="200" />`
-    : `<div class="pb" data-act="plan-edit" title="点一下修改"><span class="tx">${esc(l.text)}</span>${tags}</div>`;
+    : `<div class="pb" data-act="plan-edit" title="点一下修改"><span class="tx">${codeWrap(l.text)}</span></div>${meta ? `<span class="pmeta">${meta}</span>` : ''}`;
   let h = `<div class="pl ${l.done ? 'done' : ''} ${editing ? 'editing' : ''}" data-id="${l.id}">
     <button class="ck" data-act="plan-done" title="${l.done ? '取消划掉' : '做完了，划掉'}">${icon('check')}</button>${text}
     ${editing ? '' : `<span class="pacts"><button class="icon-btn xs" data-act="plan-remind" title="设提醒">${icon('bell')}</button><button class="icon-btn xs danger" data-act="plan-del" title="删除">${icon('trash')}</button></span>`}</div>`;
@@ -144,19 +149,23 @@ async function renderPlan() {
     const done = lines.filter((l) => l.done).length;
     const pn = state.planNew && state.planNew.section === sec ? state.planNew : null;
     const removed = !state.settings.plan_sections.includes(sec);
-    h += `<div class="psec" data-section="${esc(sec)}"><div class="psec-h"><span class="nm">${esc(sec)}</span>
-      <span class="n">${lines.length ? `${done} / ${lines.length}` : ''}</span><span class="sp"></span>
-      ${removed ? '<span class="n" title="设置里已经删掉了这一栏">已删除的栏目</span>' : lines.length ? `<span class="bar"><i style="width:${(done / lines.length) * 100}%"></i></span>` : ''}</div>`;
+    const empty = !lines.length && !pn;
+    h += `<div class="psec ${empty ? 'empty' : ''}" data-section="${esc(sec)}"><div class="psec-h"${empty ? ' data-act="plan-add"' : ''}><span class="nm">${esc(sec)}</span>
+      ${lines.length ? `<span class="n">${done}<i>/</i>${lines.length}</span>` : ''}<span class="sp"></span>
+      ${removed ? '<span class="n" title="设置里已经删掉了这一栏">已删除的栏目</span>' : lines.length ? `<span class="bar"><i style="width:${(done / lines.length) * 100}%"></i></span>` : ''}
+      <button class="psec-add ${empty ? 'wide' : ''}" data-act="plan-add" title="在这一栏加一行">${icon('plus')}${empty ? '<span>加一行</span>' : ''}</button></div>`;
+    if (lines.length || pn) h += '<div class="psec-b">';
     for (const l of lines) {
       h += planLine(l, related, wk.current);
       if (pn && pn.after === l.id) h += newLine();
     }
     if (pn && (pn.after == null || !lines.some((l) => l.id === pn.after))) h += newLine();
-    if (!pn) h += `<div class="pl add" data-act="plan-add">${icon('plus')}<span class="tx">加一行</span></div>`;
+    if (lines.length || pn) h += '</div>';
     h += '</div>';
   }
   h += '</div>';
   setList(h);
+  layoutPlan();
   const form = listEl.querySelector('.plan-remind');
   if (form) form.scrollIntoView({ block: 'nearest' });
   const inp = listEl.querySelector('.plan-input');
@@ -164,6 +173,71 @@ async function renderPlan() {
     inp.focus();
     inp.setSelectionRange(inp.value.length, inp.value.length);
   }
+}
+
+// ---------- 栏目排布：两列瀑布流 ----------
+// 每一栏按自己的内容决定高度（空栏只有一行标题），再把各栏分到左右两列，让两列尽量一样高。
+// 正在写、正在设提醒的时候不换列，免得栏目跳来跳去。窄窗口就排成一列。
+const PLAN_GAP = 14;
+let planRO = null;
+function layoutPlan() {
+  const grid = listEl.querySelector('.plan-grid');
+  if (!grid) { if (planRO) { planRO.disconnect(); planRO = null; } return; }
+  const cards = [...grid.children].filter((c) => c.classList.contains('psec'));
+  const W = grid.clientWidth;
+  if (!W || !cards.length) return;
+  const cols = W >= 540 ? 2 : 1;
+  const cw = cols === 2 ? (W - PLAN_GAP) / 2 : W;
+  for (const c of cards) c.style.width = cw + 'px';
+  const hs = cards.map((c) => c.offsetHeight);
+  let assign;
+  if (cols === 1) assign = cards.map(() => 0);
+  else {
+    const key = cards.map((c) => c.dataset.section).join('\n');
+    const prev = state.planCols && state.planCols.key === key ? state.planCols.assign : null;
+    const busy = state.planNew || state.planEdit || state.planRemind;
+    assign = prev && busy ? prev : balanceCols(hs, prev);
+    state.planCols = { key, assign };
+  }
+  const y = [0, 0];
+  cards.forEach((c, i) => {
+    const k = assign[i];
+    c.style.left = k ? cw + PLAN_GAP + 'px' : '0px';
+    c.style.top = y[k] + 'px';
+    y[k] += hs[i] + PLAN_GAP;
+  });
+  grid.style.height = Math.max(0, Math.max(y[0], y[1]) - PLAN_GAP) + 'px';
+  grid.classList.add('masonry');
+  if (planRO) planRO.disconnect();
+  planRO = new ResizeObserver(() => requestAnimationFrame(layoutPlan));
+  planRO.observe(grid);
+  cards.forEach((c) => planRO.observe(c));
+}
+
+// 把各栏分到两列：两列高度差最小；差不多的时候，第一栏在左、尽量照原来的顺序、尽量不动上一次的位置
+function balanceCols(hs, prev) {
+  const n = hs.length;
+  const cost = (a) => {
+    const t = [0, 0];
+    a.forEach((k, i) => (t[k] += hs[i] + PLAN_GAP));
+    return Math.abs(t[0] - t[1]);
+  };
+  if (n > 12) {
+    const t = [0, 0];
+    return hs.map((h) => { const k = t[1] < t[0] ? 1 : 0; t[k] += h + PLAN_GAP; return k; });
+  }
+  let best = null;
+  let bestScore = Infinity;
+  for (let m = 0; m < 1 << (n - 1); m++) {
+    const a = [0];
+    for (let i = 1; i < n; i++) a.push((m >> (i - 1)) & 1);
+    // 顺序打乱一点扣一点分（左列 1、3，右列 2、4 这种最自然）
+    const natural = a.reduce((s, k, i) => s + (k === i % 2 ? 0 : 1), 0);
+    const score = cost(a) + natural * 6;
+    if (score < bestScore) { bestScore = score; best = a; }
+  }
+  if (prev && prev.length === n && cost(prev) <= cost(best) + 48) return prev;
+  return best;
 }
 
 // 历史周计划：有内容的每一周，按月份分组，点一下跳过去

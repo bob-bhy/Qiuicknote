@@ -151,6 +151,23 @@ pub(crate) fn init(conn: &Connection) -> rusqlite::Result<()> {
         }
         conn.execute_batch("PRAGMA user_version = 8;")?;
     }
+    if version < 9 {
+        // 0.25.0：0.23.0 以前记的待办，标题里还带着「本周五中午提醒我」这类话，清理一次。
+        // 自己改过标题的、已经做完的不动；周计划里同步过来的行会跟着标题一起变。
+        let now = chrono::Local::now().naive_local();
+        let rows: Vec<(i64, String, String)> = conn
+            .prepare("SELECT id, title, kind FROM items WHERE done = 0 AND title_edited = 0")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, title, kind) in rows {
+            let t = if kind == "none" { crate::timeparse::strip_filler(&title) } else { crate::timeparse::clean_title(&title, now) };
+            let t: String = t.chars().take(60).collect();
+            if !t.is_empty() && t != title {
+                conn.execute("UPDATE items SET title = ?2 WHERE id = ?1", rusqlite::params![id, t])?;
+            }
+        }
+        conn.execute_batch("PRAGMA user_version = 9;")?;
+    }
     Ok(())
 }
 
@@ -831,6 +848,21 @@ mod tests {
         init(&c).unwrap();
         init(&c).unwrap(); // 重复打开不出错
         assert!(!get(&c, id).unwrap().unwrap().pinned);
+    }
+
+    #[test]
+    fn cleans_time_words_from_old_titles() {
+        let c = mem();
+        let t0 = parse_dt("2026-11-29 15:49").unwrap();
+        let raw = "FR-NICO-261202-FT 本周五中午提醒我";
+        let p = plan(&parse(raw, t0), t0);
+        let a = insert(&c, raw, raw, &p, t0).unwrap();
+        let b = insert(&c, raw, raw, &p, t0).unwrap();
+        c.execute("UPDATE items SET title_edited = 1 WHERE id = ?1", [b]).unwrap();
+        c.execute_batch("PRAGMA user_version = 8;").unwrap();
+        init(&c).unwrap();
+        assert_eq!(get(&c, a).unwrap().unwrap().title, "FR-NICO-261202-FT");
+        assert_eq!(get(&c, b).unwrap().unwrap().title, raw); // 自己改过的不动
     }
 
     #[test]
