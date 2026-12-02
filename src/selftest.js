@@ -190,7 +190,7 @@
     return [...document.querySelectorAll('#list .psec .nm')].map((e) => e.textContent).join('、');
   });
   await step('加一行 → 回车接着写', async () => {
-    sec0().querySelector('.pl.add').click();
+    sec0().querySelector('[data-act="plan-add"]').click();
     await settle(500);
     let inp = sec0().querySelector('.plan-input');
     if (!inp || document.activeElement !== inp) throw new Error('没有出现输入框或没有自动聚焦');
@@ -212,7 +212,7 @@
   });
   await step('粘贴 Excel 一列', async () => {
     const s2 = () => document.querySelectorAll('#list .psec')[2];
-    s2().querySelector('.pl.add').click();
+    s2().querySelector('[data-act="plan-add"]').click();
     await settle(500);
     const inp = s2().querySelector('.plan-input');
     const dt = new DataTransfer();
