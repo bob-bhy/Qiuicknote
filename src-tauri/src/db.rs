@@ -168,6 +168,11 @@ pub(crate) fn init(conn: &Connection) -> rusqlite::Result<()> {
         }
         conn.execute_batch("PRAGMA user_version = 9;")?;
     }
+    if version < 10 {
+        // 0.26.0：「等回复」并进「已跟进」。在等采购、财务、其他部门的标记改成「等内部」；日期、跟进记录都不动
+        crate::follow::migrate_marks(conn)?;
+        conn.execute_batch("PRAGMA user_version = 10;")?;
+    }
     Ok(())
 }
 
@@ -303,12 +308,9 @@ pub fn widget_list(conn: &Connection, extra: &[i64], now: NaiveDateTime) -> rusq
     query(conn, &sql, vec![tomorrow, fmt_dt(day0)])
 }
 
-/// 「不是还没到日子的等回复」（带一个参数：明天 0 点）
-const NOT_WAITING: &str = "(wait_on = '' OR due_at IS NULL OR due_at < ?)";
-
 /// 主窗口的列表。view: today / upcoming / later / all / done / search
 /// - today：今天到期的、已过期的，加上置顶的
-/// - upcoming（未来）：所有有时间的待办，按时间排
+/// - upcoming（未来）：明天及以后的待办按时间排，最后是还没定时间的（待安排）
 /// - later（待安排）：没有时间的待办
 pub fn list(
     conn: &Connection,
@@ -330,21 +332,20 @@ pub fn list(
             order = "pinned DESC, COALESCE(due_at, '9999') ASC";
         }
         "next7" => {
-            // 未来 7 天：已过期的 + 今天起 7 天内（今天到第 7 天的 24 点前）；还没到日子的等回复不放这里
-            where_.push(format!("done = 0 AND kind != 'none' AND due_at < ? AND {NOT_WAITING}"));
+            // 未来 7 天：已过期的 + 今天起 7 天内（今天到第 7 天的 24 点前）
+            where_.push("done = 0 AND kind != 'none' AND due_at < ?".into());
             args.push(fmt_dt(day0 + Duration::days(7)));
-            args.push(tomorrow);
             order = "due_at ASC, pinned DESC";
         }
-        "upcoming" | "week" => {
-            where_.push(format!("done = 0 AND kind != 'none' AND due_at IS NOT NULL AND {NOT_WAITING}"));
+        "upcoming" => {
+            // 0.26.0：未来 = 明天及以后的 + 待安排（没定时间的排在最后）。今天的、过期的在「今天」
+            where_.push("done = 0 AND (kind = 'none' OR due_at IS NULL OR due_at >= ?)".into());
             args.push(tomorrow);
-            order = "due_at ASC, pinned DESC";
+            order = "CASE WHEN kind = 'none' OR due_at IS NULL THEN 1 ELSE 0 END, due_at ASC, pinned DESC, created_at DESC";
         }
-        "waiting" => {
-            // 等回复：在等别人的，先到日子的在前
-            where_.push("done = 0 AND wait_on != ''".into());
-            order = "COALESCE(due_at, '9999') ASC, id ASC";
+        "week" => {
+            where_.push("done = 0 AND kind != 'none' AND due_at IS NOT NULL".into());
+            order = "due_at ASC, pinned DESC";
         }
         "later" => {
             where_.push("done = 0 AND (kind = 'none' OR due_at IS NULL)".into());
@@ -389,8 +390,6 @@ pub struct Counts {
     /// 未来 7 天（含今天和已过期的）
     pub next7: i64,
     pub later: i64,
-    /// 等回复的（含已经到日子回到今天的）
-    pub waiting: i64,
     /// 每个分类下没完成的条数
     pub categories: std::collections::BTreeMap<String, i64>,
 }
@@ -412,12 +411,9 @@ pub fn counts(conn: &Connection, now: NaiveDateTime) -> rusqlite::Result<Counts>
         done_today: one("SELECT COUNT(*) FROM items WHERE done = 1 AND done_at >= ?", vec![fmt_dt(day0)])?,
         today: one("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at < ?", vec![tomorrow.clone()])?,
         overdue: overdue_count(conn, now)?,
-        upcoming: one(&format!("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at IS NOT NULL AND {NOT_WAITING}"), vec![tomorrow.clone()])?,
-        next7: one(
-            &format!("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at < ? AND {NOT_WAITING}"),
-            vec![fmt_dt(day0 + Duration::days(7)), tomorrow.clone()],
-        )?,
-        waiting: one("SELECT COUNT(*) FROM items WHERE done = 0 AND wait_on != ''", vec![])?,
+        // 未来：明天及以后有时间的（左栏的数字再加上待安排的）
+        upcoming: one("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at >= ?", vec![tomorrow.clone()])?,
+        next7: one("SELECT COUNT(*) FROM items WHERE done = 0 AND kind != 'none' AND due_at < ?", vec![fmt_dt(day0 + Duration::days(7))])?,
         later: one("SELECT COUNT(*) FROM items WHERE done = 0 AND (kind = 'none' OR due_at IS NULL)", vec![])?,
         categories,
     })
@@ -995,13 +991,13 @@ mod tests {
             insert(&c, raw, raw, &p, t0).unwrap();
         }
         let up = list(&c, "upcoming", None, None, t0).unwrap();
-        // 未来：所有有时间的，不限 7 天，按时间排
-        assert_eq!(up.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(), ["今天晚上8点发货", "AE-HPC 下周三提醒我跟进一下", "1月5号续约"]);
+        // 未来：明天及以后的，不限 7 天，按时间排；没定时间的（待安排）排在最后
+        assert_eq!(up.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(), ["AE-HPC 下周三提醒我跟进一下", "1月5号续约", "提醒我 L-SLA-261126-FT 得发货了"]);
         let later = list(&c, "later", None, None, t0).unwrap();
         assert_eq!(later.len(), 1);
         assert_eq!(later[0].raw, "提醒我 L-SLA-261126-FT 得发货了");
         let n = counts(&c, t0).unwrap();
-        assert_eq!((n.today, n.overdue, n.upcoming, n.later), (1, 0, 3, 1));
+        assert_eq!((n.today, n.overdue, n.upcoming, n.later), (1, 0, 2, 1));
         // 未来 7 天：11-29 起 7 天内（下周三 12-02 在内，1 月 5 号不在）
         let n7 = list(&c, "next7", None, None, t0).unwrap();
         assert_eq!(n7.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(), ["今天晚上8点发货", "AE-HPC 下周三提醒我跟进一下"]);

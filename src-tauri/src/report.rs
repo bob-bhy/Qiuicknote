@@ -502,9 +502,9 @@ mod tests {
         db::complete(&c, a, dt("2026-12-02 11:00:00")).unwrap();
         db::set_category(&c, a, "重点跟进").unwrap();
         let b = add(&c, "BY-AV-261127-DL 发货", Some("2026-12-02 15:00:00"), morning);
-        follow::follow_up(&c, b, dt("2026-12-05 09:00:00"), "采购说三天后到仓", dt("2026-12-02 15:30:00")).unwrap();
+        follow::follow_up(&c, b, dt("2026-12-05 09:00:00"), "采购说三天后到仓", "", dt("2026-12-02 15:30:00")).unwrap();
         let w = add(&c, "BE-DOU-261201-CIS 核价", Some("2026-12-02 09:00:00"), morning);
-        follow::wait(&c, w, "采购", dt("2026-12-04 09:00:00"), "", dt("2026-11-30 10:00:00")).unwrap();
+        follow::follow_up(&c, w, dt("2026-12-04 09:00:00"), "", "内部", dt("2026-11-30 10:00:00")).unwrap();
         add(&c, "找采购确认 Dell 价格", Some("2026-12-03 09:00:00"), morning);
         add(&c, "发 FR-NICO PI", Some("2026-12-02 16:00:00"), morning);
         add(&c, "下周的事", Some("2026-12-09 09:00:00"), morning);
@@ -521,7 +521,7 @@ mod tests {
         assert!(t.contains("一、今日完成（1 件）\n1. 给 GB-LC 报价"), "{t}");
         assert!(t.contains("二、跟进进展\n1. BY-AV-261127-DL 发货：采购说三天后到仓（下次跟进 12月5日）"), "{t}");
         // 等的那条是 11-30 开始等的，今天的跟进记录里没有它
-        assert!(t.contains("三、等待反馈\n1. BE-DOU-261201-CIS 核价：等采购回复，已等 2 天，12月4日再问"), "{t}");
+        assert!(t.contains("三、等待反馈\n1. BE-DOU-261201-CIS 核价：等内部回复，已等 2 天，12月4日再问"), "{t}");
         assert!(t.contains("四、明日计划\n1. 发 FR-NICO PI（没做完，顺延）\n2. 找采购确认 Dell 价格"), "{t}");
         // 白天写：今天还没到点的单独列「今天还要做」
         let noon = dt("2026-12-02 12:00:00");
@@ -563,8 +563,8 @@ mod tests {
             db::complete(&c, id, dt("2026-12-01 10:00:00")).unwrap();
         }
         let f = add(&c, "跟进 IL-SLA", Some("2026-12-01 10:00:00"), mon);
-        follow::follow_up(&c, f, dt("2026-12-02 09:00:00"), "", dt("2026-12-01 11:00:00")).unwrap();
-        follow::follow_up(&c, f, dt("2026-12-08 09:00:00"), "客户说下周下单", dt("2026-12-02 11:00:00")).unwrap();
+        follow::follow_up(&c, f, dt("2026-12-02 09:00:00"), "", "", dt("2026-12-01 11:00:00")).unwrap();
+        follow::follow_up(&c, f, dt("2026-12-08 09:00:00"), "客户说下周下单", "", dt("2026-12-02 11:00:00")).unwrap();
         add(&c, "下周三给 TR-OK 报价", Some("2026-12-09 09:00:00"), mon);
         let week_key = "2026-11-30";
         crate::plan::add(&c, week_key, "重点跟进客户", &["GB-LC 报价".to_string(), "IL-SLA 下单".to_string()], None, mon).unwrap();

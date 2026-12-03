@@ -94,7 +94,7 @@ function adviseSecs(b) {
   }
   if (b.sugg) {
     h += `<div class="adv-sec"><div class="adv-st">${icon('inbox')}待安排里 ${b.sugg} 条，帮你想好了放哪天</div>
-      <div class="adv-b"><button class="btn sm" data-bact="view:later">去看看</button></div></div>`;
+      <div class="adv-b"><button class="btn sm" data-bact="view:upcoming">去看看</button></div></div>`;
   }
   if (b.week && b.week.length) {
     h += `<div class="adv-sec"><div class="adv-st">${icon('sparkle')}本周洞察</div>

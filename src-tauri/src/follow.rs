@@ -1,11 +1,9 @@
-//! 0.23.0：跟进记录和「等回复」。
+//! 跟进记录和「已跟进」（0.23.0；0.26.0 起「等回复」并进「已跟进」）。
 //!
 //! 一件事往往不是一次做完的：今天找采购跟进了，采购说三天后到仓——这次跟进做完了，事情还没完。
-//! - 「已跟进」：记一条跟进记录，选下次什么时候再看，待办留着、日期往后挪（不算拖延）。
-//! - 「等回复」：自己这边做完了，在等客户或其他部门（采购、财务、货代……）。
-//!   待办进「等回复」列表，不占今天；到了那天自动回到「今天」再提醒。
-//! - 每次跟进、开始等、不等了都追加一条带时间的记录，不覆盖备注；详情里按时间线显示。
-
+//! - 「已跟进」：记一条跟进记录，选下次什么时候再看，待办留着、日期往后挪（不算拖延），到那天自动回到「今天」。
+//! - 选时间时可以顺手标一下在「等客户」还是「等内部」：只是待办上的一个小标记，不另开列表。
+//! - 每次跟进都追加一条带时间的记录，不覆盖备注；详情里按时间线显示。
 use crate::timeparse::{fmt_dt, plan_for, Kind};
 use chrono::NaiveDateTime;
 use rusqlite::{params, Connection};
@@ -24,7 +22,7 @@ CREATE INDEX IF NOT EXISTS idx_follow_item ON follow_logs(item_id, at);
 
 const MAX_TEXT: usize = 300;
 
-/// 默认的「等谁」细分（设置里可以改）
+/// 0.23.0 设置里的「等谁」细分。0.26.0 起不再用，只为了读老设置文件留着
 pub fn default_wait_tags() -> Vec<String> {
     ["采购", "财务", "货代", "技术", "供应商"].iter().map(|s| s.to_string()).collect()
 }
@@ -34,7 +32,7 @@ pub struct Log {
     pub id: i64,
     pub item_id: i64,
     pub at: String,
-    /// follow 跟进了一次 / wait 开始等回复 / back 不等了 / note 随手记一笔
+    /// follow 跟进了一次 / wait 开始等回复（0.26.0 以前的）/ back 对方回了 / note 随手记一笔
     pub kind: String,
     pub text: String,
 }
@@ -97,40 +95,53 @@ fn reschedule(conn: &Connection, id: i64, next: NaiveDateTime, now: NaiveDateTim
     Ok(())
 }
 
-/// 已跟进：记一笔，下次 next 再看。原来在等回复的，不再等了。
-pub fn follow_up(conn: &Connection, id: i64, next: NaiveDateTime, text: &str, now: NaiveDateTime) -> rusqlite::Result<()> {
-    let t = clean(text);
-    add(conn, id, "follow", if t.is_empty() { "跟进了一次" } else { &t }, now)?;
-    reschedule(conn, id, next, now)?;
-    conn.execute("UPDATE items SET wait_on = '', wait_since = NULL WHERE id = ?1", [id])?;
-    Ok(())
+/// 已跟进时可以标的「在等谁」只有「客户」「内部」两个。不认识的（比如老版本的「采购」「财务」）都算「内部」，空的就是不标
+pub fn norm_mark(m: &str) -> &'static str {
+    match m.trim() {
+        "" => "",
+        "客户" => "客户",
+        _ => "内部",
+    }
 }
 
-/// 等回复：等 who（客户、其他部门、采购……），next 那天再看（到了那天自动回到「今天」）。
-pub fn wait(conn: &Connection, id: i64, who: &str, next: NaiveDateTime, text: &str, now: NaiveDateTime) -> rusqlite::Result<()> {
-    let who: String = who.trim().chars().take(20).collect();
-    let who = if who.is_empty() { "客户".to_string() } else { who };
+/// 已跟进：记一笔，下次 next 再看（到了那天自动回到「今天」）。
+/// mark：顺手标一下在等客户还是等内部（空的就是不标，原来的标记去掉）。
+pub fn follow_up(conn: &Connection, id: i64, next: NaiveDateTime, text: &str, mark: &str, now: NaiveDateTime) -> rusqlite::Result<()> {
     let t = clean(text);
-    let line = if t.is_empty() { format!("等{who}回复") } else { format!("等{who}回复：{t}") };
-    add(conn, id, "wait", &line, now)?;
+    let mark = norm_mark(mark);
+    let line = match (t.is_empty(), mark.is_empty()) {
+        (true, true) => "跟进了一次".to_string(),
+        (true, false) => format!("跟进了一次，等{mark}回复"),
+        (false, true) => t,
+        (false, false) => format!("{t} · 等{mark}"),
+    };
+    add(conn, id, "follow", &line, now)?;
     reschedule(conn, id, next, now)?;
-    // 本来就在等的，「等了几天」从第一次开始算
+    // 一直在等同一边的，「等了几天」从第一次开始算
     conn.execute(
-        "UPDATE items SET wait_on = ?2, wait_since = CASE WHEN wait_on != '' AND wait_since IS NOT NULL THEN wait_since ELSE ?3 END WHERE id = ?1",
-        params![id, who, fmt_dt(now)],
+        "UPDATE items SET
+           wait_since = CASE WHEN ?2 = '' THEN NULL WHEN wait_on = ?2 AND wait_since IS NOT NULL THEN wait_since ELSE ?3 END,
+           wait_on = ?2
+         WHERE id = ?1",
+        params![id, mark, fmt_dt(now)],
     )?;
     Ok(())
 }
 
-/// 不等了（对方回了、或者不用等了）：回到普通待办，时间不变
+/// 对方回了：去掉「等客户 / 等内部」标记，时间不变
 pub fn stop_wait(conn: &Connection, id: i64, now: NaiveDateTime) -> rusqlite::Result<()> {
     let who: String = conn.query_row("SELECT wait_on FROM items WHERE id = ?1", [id], |r| r.get(0))?;
     if who.is_empty() {
         return Ok(());
     }
-    add(conn, id, "back", &format!("{who}回复了，不用再等"), now)?;
+    add(conn, id, "back", &format!("{who}回复了"), now)?;
     conn.execute("UPDATE items SET wait_on = '', wait_since = NULL WHERE id = ?1", [id])?;
     Ok(())
+}
+
+/// 0.26.0：「等回复」并进「已跟进」。老数据里在等「采购」「财务」「其他部门」的，标记改成「内部」；日期、跟进记录都不动
+pub fn migrate_marks(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute("UPDATE items SET wait_on = '内部' WHERE wait_on != '' AND wait_on NOT IN ('客户', '内部')", [])
 }
 
 #[cfg(test)]
@@ -155,12 +166,13 @@ mod tests {
     #[test]
     fn follow_up_moves_date_and_logs() {
         let (c, id, now) = setup();
-        follow_up(&c, id, dt("2026-12-05 09:00:00"), "采购说三天后到仓", now).unwrap();
+        follow_up(&c, id, dt("2026-12-05 09:00:00"), "采购说三天后到仓", "", now).unwrap();
         let it = db::get(&c, id).unwrap().unwrap();
         assert_eq!(it.due_at.as_deref(), Some("2026-12-05 09:00:00"));
         assert_eq!(it.next_remind_at.as_deref(), Some("2026-12-05 09:00:00"));
         assert!(!it.done);
         assert_eq!(it.follow_count, 1);
+        assert_eq!(it.wait_on, "");
         let l = logs(&c, id).unwrap();
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].kind, "follow");
@@ -168,58 +180,80 @@ mod tests {
         // 不算拖延
         let p: i64 = c.query_row("SELECT postponed FROM items WHERE id = ?1", [id], |r| r.get(0)).unwrap();
         assert_eq!(p, 0);
-        // 今天不再有它
-        let today = db::list(&c, "today", None, None, now).unwrap();
-        assert!(today.iter().all(|i| i.id != id));
+        // 今天不再有它，在「未来」里
+        assert!(db::list(&c, "today", None, None, now).unwrap().iter().all(|i| i.id != id));
+        assert!(db::list(&c, "upcoming", None, None, now).unwrap().iter().any(|i| i.id == id));
     }
 
     #[test]
-    fn waiting_leaves_today_and_comes_back() {
+    fn mark_is_just_a_tag_and_comes_back_on_the_day() {
         let (c, id, now) = setup();
-        wait(&c, id, "采购", dt("2026-12-04 09:00:00"), "", now).unwrap();
+        follow_up(&c, id, dt("2026-12-04 09:00:00"), "", "客户", now).unwrap();
         let it = db::get(&c, id).unwrap().unwrap();
-        assert_eq!(it.wait_on, "采购");
+        assert_eq!(it.wait_on, "客户");
         assert_eq!(it.wait_since.as_deref(), Some("2026-12-02 10:00:00"));
+        assert_eq!(logs(&c, id).unwrap()[0].text, "跟进了一次，等客户回复");
+        // 不占今天；和别的已跟进一样在未来 7 天、未来里
         assert!(db::list(&c, "today", None, None, now).unwrap().iter().all(|i| i.id != id));
-        // 等回复的不占未来、未来 7 天，单独一个列表
-        assert!(db::list(&c, "next7", None, None, now).unwrap().iter().all(|i| i.id != id));
-        assert!(db::list(&c, "upcoming", None, None, now).unwrap().iter().all(|i| i.id != id));
-        assert_eq!(db::list(&c, "waiting", None, None, now).unwrap().len(), 1);
-        let n = db::counts(&c, now).unwrap();
-        assert_eq!((n.waiting, n.today, n.next7, n.upcoming), (1, 0, 0, 0));
-        assert_eq!(logs(&c, id).unwrap()[0].text, "等采购回复");
-        // 到了那天：自动回到今天（还标着在等谁）
+        assert_eq!(db::list(&c, "next7", None, None, now).unwrap().len(), 1);
+        assert_eq!(db::list(&c, "upcoming", None, None, now).unwrap().len(), 1);
+        // 到了那天：自动回到今天（还标着等客户）
         let later = dt("2026-12-04 08:00:00");
         let today = db::list(&c, "today", None, None, later).unwrap();
         assert_eq!(today.len(), 1);
-        assert_eq!(today[0].wait_on, "采购");
-        assert_eq!(db::counts(&c, later).unwrap().today, 1);
-        // 再等两天：从第一次开始等算起
-        wait(&c, id, "采购", dt("2026-12-06 09:00:00"), "还没核价", later).unwrap();
+        assert_eq!(today[0].wait_on, "客户");
+        // 再跟进一次、还在等客户：从第一次开始等算起
+        follow_up(&c, id, dt("2026-12-06 09:00:00"), "还没付款", "客户", later).unwrap();
         let it = db::get(&c, id).unwrap().unwrap();
         assert_eq!(it.wait_since.as_deref(), Some("2026-12-02 10:00:00"));
-        // 已跟进：不再等
-        follow_up(&c, id, dt("2026-12-08 09:00:00"), "", later).unwrap();
+        assert_eq!(logs(&c, id).unwrap()[1].text, "还没付款 · 等客户");
+        // 换成等内部：重新算
+        follow_up(&c, id, dt("2026-12-07 09:00:00"), "", "内部", later).unwrap();
+        let it = db::get(&c, id).unwrap().unwrap();
+        assert_eq!(it.wait_on, "内部");
+        assert_eq!(it.wait_since.as_deref(), Some("2026-12-04 08:00:00"));
+        // 不标：去掉标记
+        follow_up(&c, id, dt("2026-12-08 09:00:00"), "", "", later).unwrap();
         let it = db::get(&c, id).unwrap().unwrap();
         assert_eq!(it.wait_on, "");
         assert!(it.wait_since.is_none());
         let l = logs(&c, id).unwrap();
-        assert_eq!(l.iter().map(|x| x.kind.as_str()).collect::<Vec<_>>(), ["wait", "wait", "follow"]);
-        assert_eq!(l[2].text, "跟进了一次");
+        assert_eq!(l.iter().map(|x| x.kind.as_str()).collect::<Vec<_>>(), ["follow"; 4]);
+        assert_eq!(l[3].text, "跟进了一次");
     }
 
     #[test]
     fn stop_waiting_keeps_time() {
         let (c, id, now) = setup();
-        wait(&c, id, "客户", dt("2026-12-04 09:00:00"), "", now).unwrap();
+        follow_up(&c, id, dt("2026-12-04 09:00:00"), "", "客户", now).unwrap();
         stop_wait(&c, id, now).unwrap();
         let it = db::get(&c, id).unwrap().unwrap();
         assert_eq!(it.wait_on, "");
         assert_eq!(it.due_at.as_deref(), Some("2026-12-04 09:00:00"));
-        assert_eq!(logs(&c, id).unwrap().last().unwrap().text, "客户回复了，不用再等");
-        // 没在等的，什么都不做
+        assert_eq!(logs(&c, id).unwrap().last().unwrap().text, "客户回复了");
+        // 没标的，什么都不做
         stop_wait(&c, id, now).unwrap();
         assert_eq!(logs(&c, id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn old_waits_become_marks_dates_and_logs_kept() {
+        let (c, id, now) = setup();
+        // 0.23.0 的等回复：等采购，12-04 再看，时间线里有一条 wait
+        c.execute("UPDATE items SET wait_on = '采购', wait_since = '2026-12-01 10:00:00', due_at = '2026-12-04 09:00:00' WHERE id = ?1", [id]).unwrap();
+        add(&c, id, "wait", "等采购回复", now).unwrap();
+        let plan = plan_for(Kind::Remind, Some(dt("2026-12-05 15:00:00")), now);
+        let id2 = db::insert(&c, "GB-LC 付款", "GB-LC 付款", &plan, now).unwrap();
+        c.execute("UPDATE items SET wait_on = '客户' WHERE id = ?1", [id2]).unwrap();
+        assert_eq!(migrate_marks(&c).unwrap(), 1);
+        let it = db::get(&c, id).unwrap().unwrap();
+        assert_eq!(it.wait_on, "内部");
+        assert_eq!(it.wait_since.as_deref(), Some("2026-12-01 10:00:00"));
+        assert_eq!(it.due_at.as_deref(), Some("2026-12-04 09:00:00"));
+        assert_eq!(logs(&c, id).unwrap()[0].text, "等采购回复");
+        assert_eq!(db::get(&c, id2).unwrap().unwrap().wait_on, "客户");
+        assert_eq!(norm_mark("其他部门"), "内部");
+        assert_eq!(norm_mark(" "), "");
     }
 
     #[test]

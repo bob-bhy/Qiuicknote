@@ -633,7 +633,7 @@
     return `本周记了 ${r.created} 条，完成 ${r.done} 件`;
   });
   // ---------- 0.11.0：拖动、键盘、进度环 ----------
-  await step('拖到左边栏「待安排」、日历上的一天', async () => {
+  await step('拖到左边栏「今天」、日历上的一天', async () => {
     const it = await invoke('add_item', { raw: '明天下午3点 DR-AG 回访', onDate: null });
     document.querySelector('#side .nav[data-view="upcoming"]').click();
     await settle(900);
@@ -662,9 +662,9 @@
       await settle(900);
     };
     const row = () => document.querySelector(`#list .item[data-id="${it.id}"] .title`);
-    await dragTo(row, () => document.querySelector('#side .nav[data-view="later"]'));
-    let got = (await invoke('list_items', { view: 'later', category: null, query: null })).find((i) => i.id === it.id);
-    if (!got) throw new Error('拖到待安排没生效');
+    await dragTo(row, () => document.querySelector('#side .nav[data-view="today"]'));
+    let got = (await invoke('list_items', { view: 'today', category: null, query: null })).find((i) => i.id === it.id);
+    if (!got) throw new Error('拖到今天没生效');
     document.querySelector('#side .nav[data-view="calendar"]').click();
     await settle(900);
     const d = new Date(Date.now() + 3 * 86400e3);
@@ -728,7 +728,7 @@
     for (const id of ids) await invoke('plan_delete', { id });
     const it = await invoke('add_item', { raw: '整理 RG-ONE 资料', onDate: null });
     await invoke('sub_add', { itemId: it.id, texts: ['一', '二'], after: null });
-    document.querySelector('#side .nav[data-view="later"]').click();
+    document.querySelector('#side .nav[data-view="upcoming"]').click();
     await settle(900);
     await until(() => document.querySelector(`#list .item[data-id="${it.id}"] svg.ring`));
     if (!document.querySelector(`#list .item[data-id="${it.id}"] svg.ring`)) throw new Error('没显示进度环');
@@ -885,7 +885,7 @@
     document.addEventListener('mouseover', noHover, true);
     try {
     const it = await invoke('add_item', { raw: '右键测试 RC-01', onDate: null });
-    document.querySelector('#side .nav[data-view="later"]').click();
+    document.querySelector('#side .nav[data-view="upcoming"]').click();
     const rowOf = () => document.querySelector(`#list .item[data-id="${it.id}"]`);
     await waitFor(rowOf);
     const rc = (el) => { const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 40, clientY: r.top + 10 })); };
@@ -1044,10 +1044,10 @@
     // 前面的步骤可能在待安排里留了很多条：设成高，排在建议的最前面
     await invoke('set_prio', { id: it.id, level: 'high' });
     state.suggMore = true;
-    document.querySelector('#side .nav[data-view="later"]').click();
+    document.querySelector('#side .nav[data-view="upcoming"]').click();
     let row = null;
     for (let i = 0; i < 10 && !row; i++) { await settle(300); row = document.querySelector(`#list .sg-row[data-id="${it.id}"]`); }
-    if (!row) throw new Error('待安排里没有给这条建议日子');
+    if (!row) throw new Error('未来里没有给待安排的这条建议日子');
     const label = row.querySelector('.sg-d').textContent;
     row.querySelector('[data-act="sg-accept"]').click();
     await settle(1000);
@@ -1294,68 +1294,68 @@
     await invoke('delete_items', { ids: [it.id] });
     return it.title;
   });
-  await step('0.23 等回复：点按钮选「采购」「明天」→ 离开今天，进等回复列表；记录写进时间线', async () => {
+  await step('0.26 已跟进：选「等客户」「明天」→ 离开今天，标着小标记；记录写进时间线；左栏没有等回复', async () => {
+    if (document.querySelector('#side .nav[data-view="waiting"], #side .nav[data-view="inbox"], #side .nav[data-view="later"]')) throw new Error('左栏还有等回复 / 收件箱 / 待安排');
     const it = await invoke('add_item', { raw: '今天 ST-WAIT 等付款', onDate: null });
     document.querySelector('#side .nav[data-view="today"]').click();
     const rowOf = () => document.querySelector(`#list .item[data-id="${it.id}"]`);
     if (!(await until(rowOf))) throw new Error('今天里没有');
-    rowOf().querySelector('.acts [data-act="fu-wait"]').click();
+    if (rowOf().querySelector('.acts [data-act="fu-wait"]')) throw new Error('还有等回复按钮');
+    rowOf().querySelector('.acts [data-act="fu-follow"]').click();
     const panel = await until(() => rowOf() && rowOf().querySelector('.follow'));
-    if (!panel) throw new Error('没打开等回复面板');
-    const who = [...panel.querySelectorAll('.fu-who')].find((b) => b.textContent === '采购');
-    if (!who) throw new Error('没有「采购」可选：' + panel.textContent);
-    who.click();
+    if (!panel) throw new Error('没打开已跟进面板');
+    const marks = [...panel.querySelectorAll('.fu-who')].map((b) => b.textContent);
+    if (marks.join(',') !== '不用等,等客户,等内部') throw new Error('标记选项不对：' + marks);
+    [...panel.querySelectorAll('.fu-who')].find((b) => b.textContent === '等客户').click();
     panel.querySelector('.fu-input').value = '已发 PI';
     panel.querySelector('.fu-go').click();
     await until(() => !rowOf(), 4000);
     if (rowOf()) throw new Error('还占着今天');
-    const w = (await items('waiting')).find((x) => x.id === it.id);
-    if (!w || w.wait_on !== '采购') throw new Error('等回复列表里没有：' + JSON.stringify(w));
-    if ((await items('today')).some((x) => x.id === it.id)) throw new Error('今天里还有');
-    document.querySelector('#side .nav[data-view="waiting"]').click();
-    if (!(await until(() => rowOf() && rowOf().querySelector('.wait-chip')))) throw new Error('等回复页没显示「等采购回复」');
-    const badge = document.querySelector('#side .nav[data-view="waiting"] .count');
-    if (!badge) throw new Error('左栏等回复没有数字');
-    // 详情：时间线里有「等采购回复：已发 PI」，再加一条
+    const w = (await items('upcoming')).find((x) => x.id === it.id);
+    if (!w || w.wait_on !== '客户') throw new Error('未来里没有，或者没标等客户：' + JSON.stringify(w));
+    document.querySelector('#side .nav[data-view="upcoming"]').click();
+    if (!(await until(() => rowOf() && rowOf().querySelector('.wait-chip')))) throw new Error('未来里没显示「等客户」小标记');
+    if (rowOf().querySelector('.wait-chip').textContent.trim() !== '等客户') throw new Error('小标记不对：' + rowOf().querySelector('.wait-chip').textContent);
+    // 详情：时间线里有「已发 PI · 等客户」，再加一条
     rowOf().querySelector('[data-act="d-open"]').click();
     const li = await until(() => document.querySelector('#list .detail .log-input'));
     if (!li) throw new Error('详情里没有跟进记录');
-    if (!document.querySelector('#list .detail .logs').textContent.includes('等采购回复：已发 PI')) throw new Error('时间线里没有这次：' + document.querySelector('#list .detail .logs').textContent);
-    li.value = '财务说明天到账';
+    if (!document.querySelector('#list .detail .logs').textContent.includes('已发 PI · 等客户')) throw new Error('时间线里没有这次：' + document.querySelector('#list .detail .logs').textContent);
+    li.value = '客户说明天付款';
     li.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    if (!(await until(() => document.querySelector('#list .detail .logs') && document.querySelector('#list .detail .logs').textContent.includes('财务说明天到账')))) throw new Error('加的记录没显示');
-    // 已跟进：不再等，离开等回复列表
+    if (!(await until(() => document.querySelector('#list .detail .logs') && document.querySelector('#list .detail .logs').textContent.includes('客户说明天付款')))) throw new Error('加的记录没显示');
     const d = await invoke('item_detail', { id: it.id });
     if (d.logs.length !== 2) throw new Error('记录条数不对：' + d.logs.length);
+    // 再跟进一次、选「不用等」：标记去掉
     const n = new Date(Date.now() + 3 * 86400000);
-    await invoke('follow_up', { id: it.id, next: `${ymd(n)} 09:00:00`, text: '' });
-    if ((await items('waiting')).some((x) => x.id === it.id)) throw new Error('已跟进后还在等回复');
+    await invoke('follow_up', { id: it.id, next: `${ymd(n)} 09:00:00`, text: '', mark: '' });
+    if ((await items('upcoming')).find((x) => x.id === it.id).wait_on) throw new Error('选不用等以后还标着');
     await invoke('delete_items', { ids: [it.id] });
     document.querySelector('#side .nav[data-view="today"]').click();
     await settle(400);
     return 'ok';
   });
   // ---------- 0.24.0：今天页指挥中心、AI 收件箱、日报周报 ----------
-  await step('0.24 今天页：四个数、点一下只看那一组、按组分好', async () => {
+  await step('0.26 今天页：三个数、点一下只看那一组、按组分好（等客户的到日子了在要跟进里）', async () => {
     const td = ymd(new Date());
     const must = await invoke('add_item', { raw: '今天 23:50 TD-MUST 发货', onDate: null });
     const fu = await invoke('add_item', { raw: '今天 23:50 跟进 TD-FU 报价', onDate: null });
     const w = await invoke('add_item', { raw: '今天 23:50 TD-WAIT 付款', onDate: null });
-    await invoke('wait_reply', { id: w.id, who: '财务', next: `${td} 00:01:00`, text: '' });
+    await invoke('follow_up', { id: w.id, next: `${td} 00:01:00`, text: '', mark: '内部' });
     document.querySelector('#side .nav[data-view="today"]').click();
-    const tiles = await until(() => document.querySelectorAll('#list .t-tiles .t-tile').length === 4 && [...document.querySelectorAll('#list .item')].some((e) => e.textContent.includes('TD-WAIT') && e.querySelector('.wait-chip')) && Number(document.querySelector('#list .t-tile[data-g="wait"] .tv').textContent) >= 1);
-    if (!tiles) throw new Error('没有四个数，或者等回复到期的没回到今天');
+    const tiles = await until(() => document.querySelectorAll('#list .t-tiles .t-tile').length === 3 && [...document.querySelectorAll('#list .item')].some((e) => e.textContent.includes('TD-WAIT') && e.querySelector('.wait-chip')));
+    if (!tiles) throw new Error('没有三个数，或者等内部的到日子了没回到今天');
     const num = (g) => Number(document.querySelector(`#list .t-tile[data-g="${g}"] .tv`).textContent);
-    if (num('must') < 1 || num('follow') < 1 || num('wait') < 1) throw new Error(`数不对：必须做 ${num('must')} 要跟进 ${num('follow')} 等回复 ${num('wait')}`);
+    if (num('must') < 1 || num('follow') < 2) throw new Error(`数不对：必须做 ${num('must')} 要跟进 ${num('follow')}`);
     const secs = [...document.querySelectorAll('#list .sec')].map((e) => e.textContent).join(' ');
-    if (!secs.includes('必须做') || !secs.includes('要跟进') || !secs.includes('等回复到期')) throw new Error('分组不对：' + secs);
+    if (!secs.includes('必须做') || !secs.includes('要跟进') || secs.includes('等回复')) throw new Error('分组不对：' + secs);
     const groupOf = (code) => {
       const el = [...document.querySelectorAll('#list .item')].find((e) => e.textContent.includes(code));
       let p = el && el.closest('.box');
       return p && p.previousElementSibling ? p.previousElementSibling.textContent : '';
     };
     if (!groupOf('TD-FU').includes('要跟进')) throw new Error('「跟进 TD-FU」不在要跟进里：' + groupOf('TD-FU'));
-    if (!groupOf('TD-WAIT').includes('等回复到期')) throw new Error('TD-WAIT 不在等回复到期里');
+    if (!groupOf('TD-WAIT').includes('要跟进')) throw new Error('TD-WAIT 不在要跟进里');
     if (!groupOf('TD-MUST').includes('必须做')) throw new Error('TD-MUST 不在必须做里');
     // 点「要跟进」只看那一组，再点一下显示全部
     document.querySelector('#list .t-tile[data-g="follow"]').click();
@@ -1373,7 +1373,7 @@
     await settle(300);
     await invoke('delete_items', { ids: [must.id, fu.id, w.id] });
     await settle(300);
-    return `必须做 ${num('must')} · 要跟进 ${num('follow')} · 等回复到期 ${num('wait')}`;
+    return `必须做 ${num('must')} · 要跟进 ${num('follow')}`;
   });
   await step('0.24 今天最重要的 3 件事：聚焦下面还有两件，能直接打勾', async () => {
     const a = await invoke('add_item', { raw: '今天 23:30 前给 TOP-A 付尾款', onDate: null });
@@ -1397,16 +1397,23 @@
     await settle(300);
     return head;
   });
-  await step('0.24 AI 收件箱：一大段拆成多条，改一改、去掉一条，一次保存，能撤销', async () => {
-    document.querySelector('#side .nav[data-view="inbox"]').click();
-    const ta = await until(() => document.getElementById('ib-text'));
-    if (!ta) throw new Error('收件箱没打开');
-    ta.value = 'IB-KV 的美国项目还在等当地报价，明天找货代问一下 DDP 成本。IB-NC 的许可周五跟进激活情况，比较重要。约旦客户 IB-JO 已经在和承包商谈判了，记得问他需要 SR 还是 LR。周末有空研究一下 IB-WA 的数据导出。';
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-    document.querySelector('#list [data-act="ib-split"]').click();
-    window.__qnStage = '拆';
-    const rows = await until(() => document.querySelectorAll('#list .ib-row').length >= 4 && document.querySelectorAll('#list .ib-row'), 12000);
-    if (!rows) throw new Error('没拆出 4 条：' + document.querySelectorAll('#list .ib-row').length);
+  await step('0.26 拆成多条：输入框里粘一大段，下面直接拆开，改一改、去掉一条，一次保存，能撤销', async () => {
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await settle(500);
+    const q = document.getElementById('quick');
+    const paste = (text) => {
+      const dt = new DataTransfer();
+      dt.setData('text/plain', text);
+      q.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    };
+    const box = () => document.getElementById('inbox-box');
+    const ibRows = () => box().querySelectorAll('.ib-row');
+    window.__qnStage = '粘贴';
+    paste('IB-KV 的美国项目还在等当地报价，明天找货代问一下 DDP 成本。\nIB-NC 的许可周五跟进激活情况，比较重要。\n约旦客户 IB-JO 已经在和承包商谈判了，记得问他需要 SR 还是 LR。\n周末有空研究一下 IB-WA 的数据导出。');
+    const rows = await until(() => ibRows().length >= 4 && ibRows(), 12000);
+    if (!rows) throw new Error('没拆出 4 条：' + ibRows().length);
+    if (state_view() !== 'today') throw new Error('拆的时候跳走了：' + state_view());
+    if (!document.querySelector('#list .t-tiles')) throw new Error('下面的列表不见了');
     const n = rows.length;
     const titles = [...rows].map((r) => r.querySelector('.ib-title').value);
     const nc = [...rows].find((r) => r.querySelector('.ib-title').value.includes('IB-NC'));
@@ -1419,37 +1426,36 @@
     t0.dispatchEvent(new Event('input', { bubbles: true }));
     rows[n - 1].querySelector('[data-act="ib-pick"]').click();
     await settle(200);
-    const save = document.querySelector('#list [data-act="ib-save"]');
+    const save = box().querySelector('[data-act="ib-save"]');
     if (!save.textContent.includes(String(n - 1))) throw new Error('保存按钮的条数不对：' + save.textContent);
     window.__qnStage = '保存';
     save.click();
-    const done = await until(() => document.querySelector('#list .ib-done'));
-    if (!done) throw new Error('没显示记好了');
+    if (!(await until(() => !box().querySelector('.inbox')))) throw new Error('保存后没收起来');
     const all = await items('all');
     if (!all.some((x) => x.title === '核算 IB-KV 项目 DDP 成本')) throw new Error('改的标题没保存');
     if (all.some((x) => x.title.includes('IB-WA'))) throw new Error('去掉的那条也保存了');
     const saved = all.filter((x) => /IB-(KV|NC|JO)/.test(x.title));
     if (saved.length !== n - 1) throw new Error('保存的条数不对：' + saved.length);
-    // 撤销：删掉刚保存的，拆好的回来
+    // 撤销（提示气泡上的按钮）：删掉刚保存的，拆好的回来
     window.__qnStage = '撤销';
-    document.querySelector('#list [data-act="ib-undo"]').click();
-    await until(() => document.querySelectorAll('#list .ib-row').length === n);
+    const undo = await until(() => document.querySelector('#toast .toast-btn'));
+    if (!undo) throw new Error('没有撤销按钮');
+    undo.click();
+    await until(() => ibRows().length === n);
     if ((await items('all')).some((x) => /IB-(KV|NC|JO)/.test(x.title))) throw new Error('撤销后还在');
-    if (document.querySelectorAll('#list .ib-row').length !== n) throw new Error('撤销后拆好的没回来');
-    // 主窗口输入框里粘贴好几行：直接放进收件箱拆开
-    document.querySelector('#list [data-act="ib-clear"]').click();
-    await settle(200);
-    document.querySelector('#side .nav[data-view="today"]').click();
+    if (ibRows().length !== n) throw new Error('撤销后拆好的没回来');
+    // 不要了：收起
+    box().querySelector('.ib-foot [data-act="ib-close"]').click();
+    if (!(await until(() => !box().querySelector('.inbox')))) throw new Error('点「不要了」没收起');
+    // 在别的页面（周计划）用快捷键记录框拆：回到今天、在输入框下面拆开
+    document.querySelector('#side .nav[data-view="plan"]').click();
     await settle(500);
-    const q = document.getElementById('quick');
-    const dt = new DataTransfer();
-    dt.setData('text/plain', 'Hi Amy,\n明天把 IB-PI 的 PI 发给客户\n周五前确认 IB-SH 的发货日期\nThanks');
-    window.__qnStage = '粘贴';
-    q.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-    const r2 = await until(() => state_view() === 'inbox' && document.querySelectorAll('#list .ib-row').length === 2, 10000);
-    if (!r2) throw new Error('粘贴好几行没有拆开：' + state_view() + ' ' + document.querySelectorAll('#list .ib-row').length);
-    document.querySelector('#list [data-act="ib-clear"]').click();
-    document.querySelector('#side .nav[data-view="today"]').click();
+    window.__qnStage = '记录框';
+    await invoke('open_inbox', { text: 'Hi Amy,\n明天把 IB-PI 的 PI 发给客户\n周五前确认 IB-SH 的发货日期\nThanks' });
+    const r2 = await until(() => state_view() === 'today' && ibRows().length === 2, 10000);
+    if (!r2) throw new Error('记录框过来的没有拆开：' + state_view() + ' ' + ibRows().length);
+    press(box().querySelector('#ib-text'), 'Escape');
+    if (!(await until(() => !box().querySelector('.inbox')))) throw new Error('Esc 没收起');
     await settle(400);
     return titles.join(' | ');
   });

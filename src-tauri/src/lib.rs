@@ -914,7 +914,7 @@ fn item_detail(st: State<AppState>, id: i64) -> R<Detail> {
     })
 }
 
-// ---------- 0.23.0：已跟进、等回复、跟进记录 ----------
+// ---------- 0.23.0：已跟进、跟进记录（0.26.0 起等回复并进已跟进） ----------
 
 fn next_arg(next: &str) -> R<NaiveDateTime> {
     let n = parse_dt(next).ok_or("下次时间不对")?;
@@ -926,31 +926,19 @@ fn next_arg(next: &str) -> R<NaiveDateTime> {
 
 /// 已跟进：记一笔（text 可以空），next 那天再看
 #[tauri::command]
-fn follow_up(app: AppHandle, st: State<AppState>, id: i64, next: String, text: String) -> R<db::Item> {
+fn follow_up(app: AppHandle, st: State<AppState>, id: i64, next: String, text: String, mark: Option<String>) -> R<db::Item> {
     let n = next_arg(&next)?;
     let item = {
         let db = st.db.lock().unwrap();
         let t = now();
-        follow::follow_up(&db, id, n, &text, t).map_err(es)?;
+        follow::follow_up(&db, id, n, &text, mark.as_deref().unwrap_or(""), t).map_err(es)?;
         db::get(&db, id).map_err(es)?.ok_or("这条待办已经不在了")?
     };
     emit_changed(&app);
     Ok(item)
 }
 
-/// 等回复：who 等谁（客户、其他部门、采购……），next 那天再看
-#[tauri::command]
-fn wait_reply(app: AppHandle, st: State<AppState>, id: i64, who: String, next: String, text: String) -> R<db::Item> {
-    let n = next_arg(&next)?;
-    let item = {
-        let db = st.db.lock().unwrap();
-        follow::wait(&db, id, &who, n, &text, now()).map_err(es)?;
-        db::get(&db, id).map_err(es)?.ok_or("这条待办已经不在了")?
-    };
-    emit_changed(&app);
-    Ok(item)
-}
-
+/// 对方回了：去掉「等客户 / 等内部」标记
 #[tauri::command]
 fn stop_wait(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
     {
@@ -1420,7 +1408,7 @@ fn brief_alert(st: State<AppState>) -> R<Option<BriefAlert>> {
     Ok(Some(BriefAlert { text, focus, advise: advise_alert(&st) }))
 }
 
-/// 提醒窗口里简报上的按钮：open 打开「今天」；ok 知道了；view:later / view:next7 / view:review 打开那一页；
+/// 提醒窗口里简报上的按钮：open 打开「今天」；ok 知道了；view:upcoming / view:next7 / view:review 打开那一页；
 /// overload:YYYY-MM-DD 照建议把那天的挪走（简报不关）
 #[tauri::command]
 fn brief_act(app: AppHandle, st: State<AppState>, act: String) -> R<()> {
@@ -3704,7 +3692,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             add_item,
             follow_up,
-            wait_reply,
             stop_wait,
             log_add,
             log_edit,
