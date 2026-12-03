@@ -148,12 +148,16 @@ function startOfTomorrow() {
   return new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1);
 }
 
-// 新记的待办会放在哪个视图
+// 新记的待办会放在哪个视图（0.26.0 起没定时间的「待安排」在「未来」的最后）
 function targetView(it) {
-  if (it.kind === 'none' || !it.due_at) return 'later';
+  if (it.kind === 'none' || !it.due_at) return 'upcoming';
   return parseDt(it.due_at) < startOfTomorrow() ? 'today' : 'upcoming';
 }
-const VIEW_NAMES = { today: '今天', next7: '未来7天', waiting: '等回复', upcoming: '未来', calendar: '日历', later: '待安排', all: '全部待办', done: '已完成', review: '回顾', plan: '本周计划', inbox: '收件箱', report: '日报周报' };
+const VIEW_NAMES = { today: '今天', next7: '未来7天', upcoming: '未来', calendar: '日历', later: '待安排', all: '全部待办', done: '已完成', review: '回顾', plan: '本周计划', report: '日报周报' };
+// 提示「已记到哪」：没定时间的说清楚是「未来」里的「待安排」
+function targetName(it) {
+  return it.kind === 'none' || !it.due_at ? '未来 · 待安排' : VIEW_NAMES[targetView(it)];
+}
 
 // 分组标题：今天 / 明天 · 11月30日 周一 / 12月2日 周三
 function dayTitle(d) {
@@ -172,7 +176,7 @@ function previewText(p) {
   return previewWhen(p) + previewFields(p);
 }
 function previewWhen(p) {
-  if (p.kind === 'none' || !p.due_at) return `${icon('inbox')}<span>放进「待安排」，不提醒</span>`;
+  if (p.kind === 'none' || !p.due_at) return `${icon('inbox')}<span>放进「未来 · 待安排」，不提醒</span>`;
   const when = `${esc(fmtWhen(p))}${p.kind === 'remind' ? ' 提醒' : ''} · 放进「${VIEW_NAMES[targetView(p)]}」`;
   if (p.repeat) return `${icon('repeat')}<span>${esc(p.repeat)}重复 · 第一次 ${when}</span>`;
   return `${icon('clock')}<span>${when}</span>`;

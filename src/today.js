@@ -1,22 +1,22 @@
 // ---------- 0.24.0：「今天」改成工作指挥中心 ----------
-// 打开电脑先看这一页：上面四个数（必须做 / 要跟进 / 等回复到期 / 已完成，点一下只看那一组），
-// 然后是「今天最重要的 3 件事」，下面按「必须做」「要跟进」「等回复到期」分好组。
+// 打开电脑先看这一页：上面三个数（必须做 / 要跟进 / 已完成，点一下只看那一组），
+// 然后是「今天最重要的 3 件事」，下面按「必须做」「要跟进」分好组。
+// 0.26.0：「等回复到期」并进「要跟进」（标着等客户 / 等内部的，到了日子也是去跟进一下）
 // 用到 main.js 里的 state、invoke、box、sec、row、esc、icon、ymd 等
 
 // 像是跟进类的事（跟进、催、问一下、确认……）
 const FOLLOW_RE = /跟进|跟催|催一?下|催促|催款|催货|回复|回访|问一下|问问|问下|确认|联系|沟通|追一下|follow/i;
 
-// 今天的一条属于哪一组：wait 等回复到期 / follow 要跟进 / must 必须做
+// 今天的一条属于哪一组：follow 要跟进 / must 必须做
 function todayKind(it) {
-  if (it.wait_on) return 'wait';
+  if (it.wait_on) return 'follow';
   if (it.follow_count > 0 || FOLLOW_RE.test(it.title) || (it.category && it.category.includes('跟进'))) return 'follow';
   return 'must';
 }
 
 const TODAY_GROUPS = [
   ['must', '必须做', '今天到期的、已经过期的，今天得做完'],
-  ['follow', '要跟进', '跟进过、说好今天再看的；要问一下、确认一下的'],
-  ['wait', '等回复到期', '在等的回复到了说好的日子，去问问'],
+  ['follow', '要跟进', '跟进过、说好今天再看的（包括在等客户、等内部的）；要问一下、确认一下的'],
   ['done', '已完成', '今天做完的事'],
 ];
 
@@ -29,7 +29,7 @@ function todaySort(list) {
 
 function todayTiles(items) {
   const today = ymd(new Date());
-  const n = { must: 0, follow: 0, wait: 0, done: state.counts ? state.counts.done_today : 0 };
+  const n = { must: 0, follow: 0, done: state.counts ? state.counts.done_today : 0 };
   let overdue = 0;
   for (const it of items) {
     const k = todayKind(it);
@@ -39,7 +39,6 @@ function todayTiles(items) {
   const sub = {
     must: overdue ? `其中 ${overdue} 件过期` : n.must ? '今天要做完' : '没有了',
     follow: n.follow ? '跟进一下就行' : '没有了',
-    wait: n.wait ? '去问问' : '没有到期的',
     done: n.done ? (items.length ? `还剩 ${items.length} 件` : '全部做完') : '做完一件打个勾',
   };
   const tiles = TODAY_GROUPS.map(([k, label, tip]) => {
@@ -60,16 +59,16 @@ async function todayList(items) {
     if (!done.length) return `<div class="empty small">${icon('checkCircle')}<div class="t1">今天还没有做完的事</div><div><a data-act="tgroup" data-g="">显示全部</a></div></div>`;
     return sec('今天做完的', done.length) + box(done);
   }
-  const groups = { must: [], follow: [], wait: [] };
+  const groups = { must: [], follow: [] };
   for (const it of items) groups[todayKind(it)].push(it);
-  if (g && !groups[g].length) {
+  if (g && !(groups[g] || []).length) {
     const name = TODAY_GROUPS.find((x) => x[0] === g)[1];
     return `<div class="empty small">${icon('checkCircle')}<div class="t1">「${name}」里没有事了</div><div><a data-act="tgroup" data-g="">显示全部</a></div></div>`;
   }
   let h = '';
   for (const [k, label] of TODAY_GROUPS) {
     if (k === 'done' || !groups[k].length || (g && g !== k)) continue;
-    h += sec(label, groups[k].length, k === 'wait' ? 'warn' : '') + box(todaySort(groups[k]));
+    h += sec(label, groups[k].length) + box(todaySort(groups[k]));
   }
   return h;
 }

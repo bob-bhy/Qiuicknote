@@ -1,5 +1,5 @@
 // ---------- 0.24.0：日报、周报 ----------
-// 按完成的待办、跟进记录、等回复、周计划和接下来的安排，拼出一份中文日报 / 周报，一点就能复制发给领导。
+// 按完成的待办、跟进记录、在等客户 / 内部的、周计划和接下来的安排，拼出一份中文日报 / 周报，一点就能复制发给领导。
 // 设置了 AI 可以让 AI 改写得更通顺（只用记录里的事实）。
 // 用到 main.js 里的 state、invoke、listEl、toast、renderHead、hasKey 等
 
@@ -46,7 +46,7 @@ async function renderReport() {
   const text = reportText();
   const lines = text.split('\n').length;
   const stat = (n, label) => `<span class="rp-stat"><b>${n}</b>${label}</span>`;
-  const stats = stat(r.done, '件完成') + stat(r.follows, '件跟进') + (r.current ? stat(r.waiting, '件在等回复') + stat(r.planned, isDay ? '件明天要做' : '件下周要做') : '');
+  const stats = stat(r.done, '件完成') + stat(r.follows, '件跟进') + (r.current ? stat(r.waiting, '件在等对方') + stat(r.planned, isDay ? '件明天要做' : '件下周要做') : '');
   const ai = hasKey();
   const hasAi = !!r.ai_text;
   const showingAi = hasAi && rp.mode === 'ai';
@@ -65,7 +65,7 @@ async function renderReport() {
       <span class="sp"></span><span class="hint">${note}</span>
     </div>
   </div>
-  <p class="rp-tip">${icon('sparkle')}内容来自：完成的待办、「已跟进」「等回复」时写的那句话${isDay ? '' : '、本周计划'}、接下来排好的事。跟进时随手写一句结果，${isDay ? '日报' : '周报'}就更具体。</p>`;
+  <p class="rp-tip">${icon('sparkle')}内容来自：完成的待办、「已跟进」时写的那句话${isDay ? '' : '、本周计划'}、接下来排好的事。跟进时随手写一句结果，${isDay ? '日报' : '周报'}就更具体。</p>`;
 }
 
 async function copyText(text) {

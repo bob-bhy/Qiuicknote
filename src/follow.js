@@ -1,17 +1,17 @@
-// ---------- 0.23.0：已跟进、等回复、跟进记录 ----------
+// ---------- 已跟进、跟进记录（0.23.0；0.26.0 起「等回复」并进「已跟进」） ----------
 // 一件事不只有「做完 / 没做完」：
-// - 已跟进：这次跟进做完了，事情还没完 → 记一句，选下次什么时候再看，待办留着、日期后移
-// - 等回复：自己这边做完了，在等客户或其他部门 → 进「等回复」列表，不占今天，到了那天自动回到今天
+// 已跟进：这次跟进做完了，事情还没完 → 记一句，选下次什么时候再看，待办留着、日期后移，到那天自动回到今天
+// 选时间时可以顺手标「等客户」「等内部」：只在待办上显示一个小标记，不另开列表
 // 每次都在详情里追加一条带时间的记录，不覆盖备注。
-state.followId = null;   // 打开着「已跟进 / 等回复」面板的那条
-state.followMode = 'follow'; // follow / wait
-state.followWho = '';
+state.followId = null;   // 打开着「已跟进」面板的那条
+state.followMark = '';   // 面板里选的标记：'' 不标 / 客户 / 内部
 state.logEdit = null;
 
-const WAIT_BASE = ['客户', '其他部门'];
-function waitWhoList() {
-  const tags = (state.settings && state.settings.wait_tags) || [];
-  return [...WAIT_BASE, ...tags.filter((t) => t && !WAIT_BASE.includes(t))];
+const MARKS = [['', '不用等'], ['客户', '等客户'], ['内部', '等内部']];
+// 老版本的「等采购」「等财务」升级时都改成了「内部」；这里再兜一下
+function markOf(it) {
+  const w = (it && it.wait_on) || '';
+  return !w ? '' : w === '客户' ? '客户' : '内部';
 }
 
 function daysBetween(a, b) {
@@ -19,24 +19,21 @@ function daysBetween(a, b) {
   const d1 = new Date(b.getFullYear(), b.getMonth(), b.getDate());
   return Math.round((d1 - d0) / 86400000);
 }
-// 等回复的到了那天（今天或以前）：已经回到「今天」
+// 标着在等的，到了那天（今天或以前）：已经回到「今天」，去问问
 function waitDue(it) {
   return !!(it.wait_on && it.due_at && parseDt(it.due_at) < startOfTomorrow());
 }
-function waitedText(it) {
-  if (!it.wait_since) return '';
-  const n = daysBetween(parseDt(it.wait_since), new Date());
-  return n <= 0 ? '今天开始等' : `已等 ${n} 天`;
-}
 
-// 列表上：在等谁、等了几天；跟进过几次
+// 列表上：小标记「等客户 · 3 天」；跟进过几次
 function followChips(it) {
   if (it.done) return it.follow_count ? `<button class="chip-btn" data-act="d-open" title="跟进记录">${icon('reply')}跟进 ${it.follow_count}</button>` : '';
   let h = '';
-  if (it.wait_on) {
+  const m = markOf(it);
+  if (m) {
     const due = waitDue(it);
-    const tip = due ? '到了说好的日子，去问一下；点这里记录跟进结果' : '点这里：对方回了、改等谁、改哪天再看';
-    h += `<button class="wait-chip ${due ? 'due' : ''}" data-act="fu-wait" title="${tip}">${icon('hourglass')}等${esc(it.wait_on)}回复<span class="wd">· ${due ? '到日子了，去问问' : esc(waitedText(it))}</span></button>`;
+    const n = it.wait_since ? daysBetween(parseDt(it.wait_since), new Date()) : 0;
+    const tip = `${due ? '到了说好的日子，去问一下。' : ''}${n > 0 ? `已经等了 ${n} 天。` : ''}点这里记录跟进结果`;
+    h += `<button class="wait-chip ${due ? 'due' : ''}" data-act="fu-follow" title="${tip}">等${esc(m)}${n > 0 ? `<span class="wd">· ${n} 天</span>` : ''}</button>`;
   }
   if (it.follow_count) h += `<button class="chip-btn" data-act="d-open" title="跟进记录：${it.follow_count} 条">${icon('reply')}跟进 ${it.follow_count}</button>`;
   return h;
@@ -55,31 +52,23 @@ function nextChoices(it) {
 }
 
 function followPanel(it) {
-  const mode = state.followMode;
-  const who = state.followWho || it.wait_on || '客户';
+  const mark = state.followMark;
   const choices = nextChoices(it);
-  let h = `<div class="follow" data-mode="${mode}">
-    <div class="fu-tabs">
-      <button class="fu-tab ${mode === 'follow' ? 'on' : ''}" data-act="fu-mode" data-m="follow">${icon('reply')}已跟进</button>
-      <button class="fu-tab ${mode === 'wait' ? 'on' : ''}" data-act="fu-mode" data-m="wait">${icon('hourglass')}等回复</button>
-      <span class="fu-tip">${mode === 'follow' ? '这次跟进做完了，事情还没完：选下次什么时候再看' : '自己这边做完了，在等别人：不占今天，到了那天自动回到今天'}</span>
-    </div>`;
-  if (mode === 'wait') {
-    h += `<div class="fu-row"><label>等谁</label><div class="fu-chips">${waitWhoList().map((w, i) => `<button class="fu-who ${w === who ? 'on' : ''} ${i === 1 ? 'gap' : ''}" data-act="fu-who" data-w="${esc(w)}">${esc(w)}</button>`).join('')}</div></div>`;
-  }
-  h += `<div class="fu-row"><label>${mode === 'wait' ? '哪天再看' : '下次跟进'}</label><div class="fu-chips">${choices.map(([l, v]) => `<button class="mini fu-go" data-act="fu-go" data-v="${v}" title="${esc(fmtWhen({ kind: 'remind', due_at: v }))}">${l}</button>`).join('')}
+  let h = `<div class="follow">
+    <div class="fu-head">${icon('reply')}<b>已跟进</b><span class="fu-tip">这次跟进做完了，选下次什么时候再看；到了那天自动回到今天</span></div>
+    <div class="fu-row"><label>在等</label><div class="fu-chips">${MARKS.map(([v, l]) => `<button class="fu-who ${v === mark ? 'on' : ''}" data-act="fu-mark" data-m="${v}" title="${v ? `只在待办上标一个「${l}」，不影响时间` : '不标'}">${l}</button>`).join('')}</div></div>
+    <div class="fu-row"><label>下次跟进</label><div class="fu-chips">${choices.map(([l, v]) => `<button class="mini fu-go" data-act="fu-go" data-v="${v}" title="${esc(fmtWhen({ kind: 'remind', due_at: v }))}">${l}</button>`).join('')}
       <input class="fu-date" type="date" min="${ymd(new Date())}" title="选别的日子" /></div></div>
-    <div class="fu-row"><label>记一句</label><input class="fu-input" maxlength="300" placeholder="${mode === 'wait' ? '可不填，比如：已发 PI，等付款' : '可不填，比如：采购说三天后到仓'}" /></div>`;
-  if (it.wait_on) h += `<div class="fu-foot"><button class="link" data-act="fu-stop">${icon('check')}${esc(it.wait_on)}已经回了，不用再等</button></div>`;
+    <div class="fu-row"><label>记一句</label><input class="fu-input" maxlength="300" placeholder="可不填，比如：已发 PI，等付款；采购说三天后到仓" /></div>`;
+  if (markOf(it)) h += `<div class="fu-foot"><button class="link" data-act="fu-stop">${icon('check')}${esc(markOf(it) === '客户' ? '客户' : '内部')}已经回了，去掉标记（时间不变）</button></div>`;
   return h + '</div>';
 }
 
-async function openFollow(id, mode) {
+async function openFollow(id) {
   const it = ITEM_CACHE.get(id);
-  if (state.followId === id && state.followMode === mode) { state.followId = null; return renderList(); }
+  if (state.followId === id) { state.followId = null; return renderList(); }
   state.followId = id;
-  state.followMode = mode;
-  state.followWho = (it && it.wait_on) || '';
+  state.followMark = markOf(it);
   state.editing = null;
   state.titleEdit = null;
   await renderList();
@@ -91,16 +80,13 @@ async function openFollow(id, mode) {
 async function commitFollow(itemEl, id, next) {
   const it = ITEM_CACHE.get(id) || {};
   const text = (itemEl.querySelector('.fu-input') || {}).value || '';
-  const mode = state.followMode;
-  const who = state.followWho || it.wait_on || '客户';
-  const leaves = (state.view === 'today' && !state.category && !it.pinned) || (state.view === 'waiting' && mode === 'follow');
+  const mark = state.followMark;
+  const leaves = state.view === 'today' && !state.category && !it.pinned;
   state.followId = null;
   if (leaves && itemEl) await collapseRow(itemEl);
-  const saved = mode === 'wait'
-    ? await invoke('wait_reply', { id, who, next, text })
-    : await invoke('follow_up', { id, next, text });
+  const saved = await invoke('follow_up', { id, next, text, mark });
   const when = fmtWhen({ kind: 'remind', due_at: next });
-  toast(mode === 'wait' ? `等${who}回复，${when}再看` : `已跟进，下次 ${when}`, false, { icon: mode === 'wait' ? 'hourglass' : 'reply' });
+  toast(`已跟进${mark ? '，等' + mark : ''}，下次 ${when}`, false, { icon: 'reply' });
   if (!leaves) state.flashId = saved.id;
   await refresh();
   setTimeout(() => { state.flashId = null; }, 2000);
@@ -108,18 +94,9 @@ async function commitFollow(itemEl, id, next) {
 
 async function followAction(act, btn, id) {
   const itemEl = btn.closest('.item');
-  if (act === 'fu-follow') return openFollow(id, 'follow');
-  if (act === 'fu-wait') return openFollow(id, 'wait');
-  if (act === 'fu-mode') {
-    state.followMode = btn.dataset.m;
-    const keep = (itemEl.querySelector('.fu-input') || {}).value || '';
-    await renderList();
-    const inp = listEl.querySelector('.fu-input');
-    if (inp) inp.value = keep;
-    return;
-  }
-  if (act === 'fu-who') {
-    state.followWho = btn.dataset.w;
+  if (act === 'fu-follow') return openFollow(id);
+  if (act === 'fu-mark') {
+    state.followMark = btn.dataset.m;
     itemEl.querySelectorAll('.fu-who').forEach((b) => b.classList.toggle('on', b === btn));
     return;
   }
@@ -127,7 +104,7 @@ async function followAction(act, btn, id) {
   if (act === 'fu-stop') {
     state.followId = null;
     await invoke('stop_wait', { id });
-    toast('不用再等了，回到普通待办');
+    toast('对方回了，去掉了标记');
     return refresh();
   }
   if (act === 'fu-log-del') {
@@ -159,7 +136,7 @@ function logSection(d) {
   const it = d.item;
   const logs = d.logs || [];
   let h = `<div class="d-sec">${icon('reply')}<span>跟进记录</span>${logs.length ? `<span class="n">${logs.length}</span>` : ''}<div class="spacer"></div>`;
-  if (!it.done) h += `<button class="mini" data-act="fu-follow">${icon('reply')}已跟进</button><button class="mini" data-act="fu-wait">${icon('hourglass')}等回复</button>`;
+  if (!it.done) h += `<button class="mini" data-act="fu-follow">${icon('reply')}已跟进</button>`;
   h += '</div><div class="logs">';
   h += `<div class="log first"><i class="lg-dot"></i><span class="lg-at">${esc(logWhen(it.created_at))}</span><span class="lg-tx muted">记下这条待办</span></div>`;
   for (const l of logs) {
@@ -171,7 +148,7 @@ function logSection(d) {
   }
   if (!it.done && it.kind !== 'none' && it.due_at) {
     const when = fmtWhen(it);
-    const label = it.wait_on ? `等${esc(it.wait_on)}回复 · ${esc(when)} 再看` : `下次跟进 · ${esc(when)}`;
+    const label = markOf(it) ? `下次跟进 · ${esc(when)} · 等${esc(markOf(it))}` : `下次跟进 · ${esc(when)}`;
     h += `<div class="log next ${isOverdue(it) ? 'late' : ''}"><i class="lg-dot">${icon('clock')}</i><span class="lg-tx">${label}</span></div>`;
   } else if (it.done && it.done_at) {
     h += `<div class="log next done"><i class="lg-dot">${icon('check')}</i><span class="lg-at">${esc(logWhen(it.done_at))}</span><span class="lg-tx">完成</span></div>`;
@@ -225,14 +202,4 @@ function afterFollowRender() {
     const li = listEl.querySelector('.log-input');
     if (li) li.focus();
   }
-}
-
-// 「等回复」页：到了日子的（已经回到今天）放上面，其余按哪天再看排
-function waitingGroups(items) {
-  const due = items.filter(waitDue);
-  const rest = items.filter((i) => !waitDue(i));
-  let h = '';
-  if (due.length) h += sec('到日子了 · 已回到今天', due.length, 'red') + box(due);
-  if (rest.length) h += (due.length ? sec('还在等', rest.length) : '') + box(rest);
-  return h;
 }

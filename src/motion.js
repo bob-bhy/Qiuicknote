@@ -92,7 +92,7 @@ function animateRings(root) {
 }
 
 // ---------- 拖动 ----------
-// 待办：拖到左边栏的「今天」「未来」「待安排」「已完成」、某个分类，或者日历上的某一天
+// 待办：拖到左边栏的「今天」「未来」「已完成」、某个分类，或者日历上的某一天
 // 周计划：上下拖动调整顺序，也能拖到别的栏
 const drag = { on: false };
 let swallowClick = false;
@@ -125,7 +125,7 @@ function startDrag() {
   g.innerHTML = `${icon(drag.kind === 'plan' ? 'target' : 'check')}<span>${esc(many ? `${many} 条待办` : dragLabel(drag.el).slice(0, 40))}</span>`;
   document.body.appendChild(g);
   drag.ghost = g;
-  if (drag.kind === 'item') document.body.insertAdjacentHTML('beforeend', '<div class="drag-tip">拖到左边的「今天」「未来」「待安排」、某个分类，或日历上的一天</div>');
+  if (drag.kind === 'item') document.body.insertAdjacentHTML('beforeend', '<div class="drag-tip">拖到左边的「今天」「未来」、某个分类，或日历上的一天</div>');
 }
 
 function clearMarks() {
@@ -301,7 +301,6 @@ document.addEventListener('keydown', async (e) => {
   if (key === 't' && !el.classList.contains('done')) { e.preventDefault(); return press('tomorrow'); }
   if (key === 'e') { e.preventDefault(); return press('edit'); }
   if (key === 'f' && !el.classList.contains('done')) { e.preventDefault(); return press('fu-follow'); }
-  if (key === 'w' && !el.classList.contains('done')) { e.preventDefault(); return press('fu-wait'); }
   if (key === 'd' || k === 'Enter') { e.preventDefault(); return press('d-open'); }
   if (key === 'p' && !el.classList.contains('done')) { e.preventDefault(); return press('pin'); }
   if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); return press('del'); }

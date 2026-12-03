@@ -1,8 +1,10 @@
-// ---------- 0.24.0：AI 收件箱 ----------
+// ---------- 拆成多条（0.24.0 的 AI 收件箱；0.26.0 起收进记待办的输入框下面，左栏不再单独一项） ----------
 // 一次贴进来一大段（脑子里的好几件事、客户邮件、WhatsApp 聊天），拆成一条条待办，确认一下一次保存。
-// 用到 main.js 里的 state、invoke、listEl、toast、go、renderList、hasKey 等
+// 输入框里粘贴好几行、或者打了一长段像是好几件事时，在输入框下面展开；列表还在下面，不用换页面。
+// 用到 main.js 里的 state、invoke、toast、go、renderSide、refresh、hasKey 等
 
-state.inbox = { text: '', loading: false, drafts: null, ai: false, note: '', saved: null };
+state.inbox = { open: false, text: '', loading: false, drafts: null, ai: false, note: '', saved: null };
+const ibBox = $('inbox-box');
 
 const IB_EXAMPLE = 'Kevin 的美国项目还在等当地报价，明天找货代问一下 DDP 成本。法国客户 Nicolas 的许可周五跟进激活情况。约旦客户已经在和承包商谈判了，记得问他需要 SR 还是 LR。周末有空研究一下 WhatsApp 的数据导出。';
 
@@ -23,7 +25,7 @@ function ibRow(d, i) {
       <input class="ib-title" data-f="title" value="${esc(d.title)}" maxlength="200" spellcheck="false" />
       <div class="ib-meta">
         <select class="ib-sel" data-f="kind" title="时间">${kindOpts}</select>
-        ${d.kind === 'none' ? '<span class="ib-none">放进「待安排」</span>' : `<input type="datetime-local" class="ib-due" data-f="due" value="${ibWhen(d)}" />`}
+        ${d.kind === 'none' ? '<span class="ib-none">放进「未来 · 待安排」</span>' : `<input type="datetime-local" class="ib-due" data-f="due" value="${ibWhen(d)}" />`}
         ${d.suggested && d.kind !== 'none' ? `<span class="ib-sug" title="原话没说时间，AI 建议的">${icon('sparkle')}建议</span>` : ''}
         ${d.repeat ? `<span class="rep">${icon('repeat')}${esc(repeatLabel(d.repeat))}</span>` : ''}
         <span class="ib-cat"><i class="dot" style="--c:${color}"></i><select class="ib-sel" data-f="category" title="分类">${catOpts}</select></span>
@@ -37,21 +39,21 @@ function ibRow(d, i) {
 
 async function renderInbox() {
   const ib = state.inbox;
+  if (!ib.open) { ibBox.innerHTML = ''; return; }
   const ai = hasKey();
-  let h = `<div class="inbox">
+  const first = !ibBox.firstElementChild;
+  let h = `<div class="inbox inline ${first ? 'reveal' : ''}">
+    <div class="ib-top">${icon('sparkle')}<b>拆成多条</b><span class="sub">一大段话、客户邮件、聊天记录，拆成一条条待办，确认一下再保存</span><span class="sp"></span>
+      <button class="icon-btn xs" data-act="ib-close" title="收起（Esc）">${icon('x')}</button></div>
     <div class="ib-in ${ib.loading ? 'busy' : ''}">
       <textarea id="ib-text" spellcheck="false" placeholder="把脑子里的事一股脑写下来，或者贴一封客户邮件、一段 WhatsApp / 微信聊天。比如：\n${IB_EXAMPLE}">${esc(ib.text)}</textarea>
       <div class="ib-f">
         <span class="hint">${ai ? `${icon('sparkle')}AI 会找出里面要做的事，寒暄、签名不记` : '还没设置 AI：按句子拆，每句照常认时间。<a data-act="go-settings">设置 AI</a> 后邮件、聊天也能拆'}</span>
         <span class="sp"></span>
         ${ib.text ? '<button class="btn sm ghost" data-act="ib-clear">清空</button>' : '<button class="btn sm ghost" data-act="ib-example">填个例子</button>'}
-        <button class="btn sm primary" data-act="ib-split" ${ib.loading ? 'disabled' : ''}>${ib.loading ? (ai ? 'AI 正在拆…' : '正在拆…') : `拆成待办 <span class="k">${IS_MAC ? '⌘' : 'Ctrl'}+回车</span>`}</button>
+        <button class="btn sm primary" data-act="ib-split" ${ib.loading ? 'disabled' : ''}>${ib.loading ? (ai ? 'AI 正在拆…' : '正在拆…') : `${ib.drafts ? '重新拆' : '拆成待办'} <span class="k">${IS_MAC ? '⌘' : 'Ctrl'}+回车</span>`}</button>
       </div>
     </div>`;
-  if (ib.saved) {
-    h += `<div class="ib-done">${icon('checkCircle')}<span class="grow">记好了 ${ib.saved.ids.length} 条${ib.saved.where ? `：${esc(ib.saved.where)}` : ''}</span>
-      <button class="btn sm ghost" data-act="ib-undo">撤销</button><button class="btn sm" data-act="ib-go">去「今天」看看</button></div>`;
-  }
   if (ib.drafts) {
     const n = ib.drafts.filter((d) => d.sel).length;
     if (!ib.drafts.length) {
@@ -62,17 +64,12 @@ async function renderInbox() {
           <button class="btn sm ghost" data-act="ib-all">${n === ib.drafts.length ? '全不选' : '全选'}</button></div>
         <div class="box ib-list">${ib.drafts.map(ibRow).join('')}</div>
         <div class="ib-foot"><button class="btn primary" data-act="ib-save" ${n ? '' : 'disabled'}>保存 ${n} 条</button>
+          <button class="btn ghost" data-act="ib-close">不要了</button>
           <span class="hint">保存后照常提醒；以后在列表里还能改</span></div>
       </div>`;
     }
-  } else if (!ib.saved && !ib.loading) {
-    h += `<div class="ib-tips">
-      <div class="ib-tip">${icon('mic')}<div><b>想到哪说到哪</b><p>不用先想好分类、优先级、提醒时间，一口气写下来就行。</p></div></div>
-      <div class="ib-tip">${icon('note')}<div><b>贴客户邮件</b><p>找出客户要你做的事、你答应客户的事，寒暄和签名不记。</p></div></div>
-      <div class="ib-tip">${icon('reply')}<div><b>贴聊天记录</b><p>WhatsApp、微信导出的聊天也行，时间和名字会自动去掉。</p></div></div>
-    </div>`;
   }
-  listEl.innerHTML = h + '</div>';
+  ibBox.innerHTML = h + '</div>';
   const ta = $('ib-text');
   if (ta && !ib.drafts && !ib.loading && document.activeElement !== ta) ta.focus();
 }
@@ -98,9 +95,9 @@ async function inboxSplit() {
     toast(String(e), true);
   } finally {
     ib.loading = false;
-    if (state.view === 'inbox') {
+    if (ib.open) {
       await renderInbox();
-      const first = listEl.querySelector('.ib-res');
+      const first = ibBox.querySelector('.ib-res');
       if (first && !reduceMotion()) first.animate([{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.16, 1, .3, 1)' });
     }
   }
@@ -128,11 +125,11 @@ async function inboxSave() {
   }));
   const ids = await invoke('inbox_save', { items });
   ib.saved = { ids, where: whereText(list), text: ib.text, drafts: ib.drafts, ai: ib.ai, note: ib.note };
-  ib.text = '';
-  ib.drafts = null;
-  await renderSide();
+  Object.assign(ib, { open: false, text: '', drafts: null });
   await renderInbox();
-  toast(`记好了 ${ids.length} 条`, false, { action: { label: '撤销', fn: inboxUndo } });
+  // 记好了：收起来，列表里能看到刚记的
+  await refresh();
+  toast(`记好了 ${ids.length} 条：${ib.saved.where}`, false, { action: { label: '撤销', fn: inboxUndo } });
 }
 
 async function inboxUndo() {
@@ -140,15 +137,24 @@ async function inboxUndo() {
   const s = ib.saved;
   if (!s) return;
   await invoke('delete_items', { ids: s.ids });
-  Object.assign(ib, { text: s.text, drafts: s.drafts, ai: s.ai, note: s.note, saved: null });
-  if (state.view === 'inbox') await renderInbox();
+  Object.assign(ib, { open: true, text: s.text, drafts: s.drafts, ai: s.ai, note: s.note, saved: null });
+  await renderInbox();
   toast('已撤销，可以改一改再保存');
 }
 
-// 从输入框、快捷键记录框过来的一段话：放进收件箱，直接拆
+function closeInbox() {
+  Object.assign(state.inbox, { open: false, text: '', drafts: null, loading: false });
+  renderInbox();
+  quick.focus();
+}
+
+// 从输入框、快捷键记录框过来的一段话：在输入框下面展开，直接拆
 async function openInbox(text, auto = true) {
-  Object.assign(state.inbox, { text: text || '', drafts: null, saved: null });
-  await go('inbox');
+  Object.assign(state.inbox, { open: true, text: text || '', drafts: null, saved: null });
+  // 当前页面没有输入框的（周计划、回顾、设置……），回到「今天」
+  if ($('composer').classList.contains('hidden')) await go('today');
+  await renderInbox();
+  ibBox.scrollIntoView({ block: 'nearest', behavior: reduceMotion() ? 'auto' : 'smooth' });
   if (auto && text && text.trim()) await inboxSplit();
 }
 
@@ -181,13 +187,12 @@ async function inboxAction(act, btn) {
       try { await inboxSave(); } catch (e) { btn.disabled = false; toast(String(e), true); }
       return;
     case 'ib-undo': return inboxUndo();
-    case 'ib-go': return go('today');
+    case 'ib-close': return closeInbox();
   }
 }
 
 // 改标题、时间、分类、优先级：记进 state，不重画（免得打断输入）；换了「不定时间」这种要重画
-listEl.addEventListener('input', (e) => {
-  if (state.view !== 'inbox') return;
+ibBox.addEventListener('input', (e) => {
   if (e.target.id === 'ib-text') { state.inbox.text = e.target.value; return; }
   const rowEl = e.target.closest('.ib-row');
   if (!rowEl || !e.target.dataset.f) return;
@@ -196,8 +201,7 @@ listEl.addEventListener('input', (e) => {
   if (f === 'title') d.title = e.target.value;
   else if (f === 'due') { d.due = e.target.value || null; d.suggested = false; }
 });
-listEl.addEventListener('change', (e) => {
-  if (state.view !== 'inbox') return;
+ibBox.addEventListener('change', (e) => {
   const rowEl = e.target.closest('.ib-row');
   if (!rowEl || !e.target.dataset.f) return;
   const d = state.inbox.drafts[Number(rowEl.dataset.i)];
@@ -218,8 +222,13 @@ listEl.addEventListener('change', (e) => {
     if (!v) { d.kind = 'none'; renderInbox(); }
   }
 });
-listEl.addEventListener('keydown', (e) => {
-  if (state.view !== 'inbox') return;
+ibBox.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !e.isComposing) {
+    e.preventDefault();
+    e.stopPropagation();
+    closeInbox();
+    return;
+  }
   if (e.target.id === 'ib-text' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
     e.preventDefault();
     inboxSplit();
@@ -231,14 +240,13 @@ listEl.addEventListener('keydown', (e) => {
   }
 });
 
-// 主窗口输入框里粘贴了好几行：直接放进收件箱拆开
+// 主窗口输入框里粘贴了好几行：在输入框下面直接拆开
 quick.addEventListener('paste', (e) => {
   const text = (e.clipboardData || window.clipboardData).getData('text') || '';
   if (text.split(/\r?\n/).filter((l) => l.trim()).length < 2) return;
   e.preventDefault();
   quick.value = '';
   previewEl.innerHTML = '';
-  toast('像是好几件事，放进收件箱拆开了', false, { icon: 'sparkle' });
   openInbox(text, true);
 });
 

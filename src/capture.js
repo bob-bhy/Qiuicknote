@@ -139,7 +139,7 @@ async function save(v) {
     // 今天第一条接上了连续记录，顺便说一声
     const streak = before && after && !before.recorded_today && after.streak >= 2 ? ` · 连续记录 ${after.streak} 天` : '';
     pv.innerHTML = '';
-    setHint(`已记到「${VIEW_NAMES[targetView(item)]}」${item.kind !== 'none' && item.due_at ? ' · ' + fmtWhen(item) : ''}${streak}`, 'ok');
+    setHint(`已记到「${targetName(item)}」${item.kind !== 'none' && item.due_at ? ' · ' + fmtWhen(item) : ''}${streak}`, 'ok');
     inp.value = '';
     setTimeout(hide, streak ? 1500 : 900);
   } catch (err) {
