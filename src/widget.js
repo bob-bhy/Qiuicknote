@@ -359,6 +359,10 @@ listen('items-changed', render);
 listen('settings-changed', render);
 // 过了零点、过期时间要跟着变
 setInterval(render, 60000);
+// 报个平安：后台很久没收到（网页进程崩了、窗口整个变透明）就重新载入小窗
+const alive = () => invoke('widget_alive').catch(() => {});
+alive();
+setInterval(alive, 20000);
 render();
 
 // 自检：主窗口发来要做的动作，在这个窗口里真的输入、打勾、取消，再把结果发回去

@@ -6,6 +6,7 @@ mod backup;
 mod clip;
 mod db;
 mod detail;
+mod events;
 mod export;
 mod follow;
 mod holidays;
@@ -195,6 +196,8 @@ fn create_windows(app: &AppHandle) -> tauri::Result<()> {
         .shadow(false)
         .skip_taskbar(true)
         .always_on_top(top)
+        // Mac 换桌面（Space）、别的软件全屏时小窗不跟着消失
+        .visible_on_all_workspaces(true)
         .visible(false)
         .focused(false)
         .build()?;
@@ -288,6 +291,9 @@ fn set_widget(app: &AppHandle, on: Option<bool>, top: Option<bool>) -> R<()> {
     if let Some(w) = app.get_webview_window("widget") {
         let _ = w.set_always_on_top(top);
         if on {
+            if w.is_minimized().unwrap_or(false) {
+                let _ = w.unminimize();
+            }
             let _ = w.show();
         } else {
             let _ = w.hide();
@@ -324,6 +330,115 @@ fn save_widget_rect(app: &AppHandle) {
     if dirty {
         let s = st.settings.lock().unwrap();
         let _ = settings::save(&st.settings_path, &s);
+    }
+}
+
+/// 小窗最后一次报平安的时间（小窗页面每 20 秒调一次 widget_alive）
+static WIDGET_PING: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+#[tauri::command]
+fn widget_alive() {
+    *WIDGET_PING.lock().unwrap() = Some(std::time::Instant::now());
+}
+
+/// 小窗该开着却看不见了，就把它找回来（0.27.0）。每 2 秒看一次，这几种情况会让小窗「自己消失」：
+/// - Windows 按 Win+D / 点右下角「显示桌面」：小窗被一起最小化了，它又不在任务栏上，就再也找不回来。
+/// - 拔掉外接显示器、改了分辨率或缩放：小窗留在已经不存在的屏幕上。
+/// - Windows 上透明窗口的网页进程崩了（睡眠唤醒、显卡驱动重置后偶尔会）：窗口还在，但整个是透明的。
+fn guard_widget(app: &AppHandle) {
+    let (on, rect, folded) = {
+        let st = app.state::<AppState>();
+        let s = st.settings.lock().unwrap();
+        (s.widget_on, s.widget_rect.clone(), s.widget_folded)
+    };
+    let Some(w) = app.get_webview_window("widget") else { return };
+    if !on {
+        return;
+    }
+    if w.is_minimized().unwrap_or(false) {
+        restore_no_focus(&w);
+        return;
+    }
+    if !w.is_visible().unwrap_or(true) {
+        // Mac 上看不见多半是整个软件被隐藏了（⌘H），那是用户自己要的；Windows 上没有别的情况会这样
+        #[cfg(not(target_os = "macos"))]
+        let _ = w.show();
+        return;
+    }
+    // 窗口有没有一块还在某个屏幕上（至少露出 40×20）
+    if let (Ok(p), Ok(sz)) = (w.outer_position(), w.outer_size()) {
+        let mons = w.available_monitors().unwrap_or_default();
+        let seen = mons.iter().any(|m| {
+            let (mp, ms) = (m.position(), m.size());
+            let x0 = p.x.max(mp.x);
+            let x1 = (p.x + sz.width as i32).min(mp.x + ms.width as i32);
+            let y0 = p.y.max(mp.y);
+            let y1 = (p.y + sz.height as i32).min(mp.y + ms.height as i32);
+            x1 - x0 >= (sz.width as i32).min(40) && y1 - y0 >= 20
+        });
+        if !mons.is_empty() && !seen {
+            // 记下的位置也不在屏幕上时，place_widget 会放回主屏幕右上角；收成竖边时只挪位置，不改大小
+            place_widget(&w, if folded { &[] } else { &rect });
+            return;
+        }
+    }
+    #[cfg(windows)]
+    {
+        let stale = WIDGET_PING.lock().unwrap().map(|t| t.elapsed() > Duration::from_secs(180)).unwrap_or(false);
+        if stale {
+            *WIDGET_PING.lock().unwrap() = Some(std::time::Instant::now());
+            let _ = w.reload();
+        }
+        win_desktop::raise_on_desktop(&w);
+    }
+}
+
+/// 把最小化的小窗放回来，不抢走正在打字的窗口的焦点
+fn restore_no_focus(w: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        if win_desktop::show_no_activate(w) {
+            return;
+        }
+    }
+    let _ = w.unminimize();
+}
+
+#[cfg(windows)]
+mod win_desktop {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, SetWindowPos, ShowWindowAsync, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SW_SHOWNOACTIVATE,
+    };
+
+    fn hwnd(w: &tauri::WebviewWindow) -> Option<HWND> {
+        w.hwnd().ok().map(|h| h.0 as HWND)
+    }
+
+    pub fn show_no_activate(w: &tauri::WebviewWindow) -> bool {
+        let Some(h) = hwnd(w) else { return false };
+        unsafe { ShowWindowAsync(h, SW_SHOWNOACTIVATE) };
+        true
+    }
+
+    static ON_DESKTOP: AtomicBool = AtomicBool::new(false);
+
+    /// 用户切到桌面（点了「显示桌面」、或者点了桌面空白处）时，把小窗提到最上面一次，不抢焦点
+    pub fn raise_on_desktop(w: &tauri::WebviewWindow) {
+        let fg = unsafe { GetForegroundWindow() };
+        let mut buf = [0u16; 32];
+        let n = if fg.is_null() { 0 } else { unsafe { GetClassNameW(fg, buf.as_mut_ptr(), buf.len() as i32) } };
+        let class = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+        let desk = class == "WorkerW" || class == "Progman";
+        if desk && !ON_DESKTOP.swap(true, Ordering::Relaxed) {
+            if let Some(h) = hwnd(w) {
+                unsafe { SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+            }
+        } else if !desk {
+            ON_DESKTOP.store(false, Ordering::Relaxed);
+        }
     }
 }
 
@@ -3352,6 +3467,36 @@ async fn list_range(app: AppHandle, start: String, end: String) -> R<Vec<db::Ite
     db::range(&db, &start, &end).map_err(es)
 }
 
+/// 日历上自己加的事件（含两头的日期范围）
+#[tauri::command]
+async fn event_list(app: AppHandle, start: String, end: String) -> R<Vec<events::Event>> {
+    let st = app.state::<AppState>();
+    let db = st.db.lock().unwrap();
+    events::range(&db, &start, &end)
+}
+
+#[tauri::command]
+async fn event_save(
+    app: AppHandle,
+    id: Option<i64>,
+    title: String,
+    start: String,
+    end: String,
+    color: String,
+    yearly: bool,
+) -> R<i64> {
+    let st = app.state::<AppState>();
+    let db = st.db.lock().unwrap();
+    events::save(&db, id, &title, &start, &end, &color, yearly, now())
+}
+
+#[tauri::command]
+async fn event_delete(app: AppHandle, id: i64) -> R<()> {
+    let st = app.state::<AppState>();
+    let db = st.db.lock().unwrap();
+    events::delete(&db, id).map_err(es)
+}
+
 /// 主窗口固定在最前面（会记住）。
 #[tauri::command]
 async fn set_main_on_top(app: AppHandle, on: bool) -> R<()> {
@@ -3650,6 +3795,14 @@ pub fn run() {
                 }
             }
 
+            // 每 2 秒看一眼桌面小窗：该开着却看不见了就找回来（自检时小窗由自检自己开关，不管）
+            if selftest_path().is_none() {
+                let h = handle.clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(Duration::from_secs(2));
+                    guard_widget(&h);
+                });
+            }
             // 每 20 秒检查一次到点的提醒；启动时立刻检查，补上关机期间错过的
             std::thread::spawn(move || loop {
                 tick(&handle);
@@ -3771,7 +3924,11 @@ pub fn run() {
             alerting_items,
             hide_window,
             open_main,
+            event_list,
+            event_save,
+            event_delete,
             widget_set,
+            widget_alive,
             widget_items,
             widget_fold,
             widget_look,
