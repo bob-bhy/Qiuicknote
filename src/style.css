@@ -1517,3 +1517,52 @@ body.has-bulk .page { padding-bottom: 80px; }
 .inbox.inline .ib-res { margin-top: 14px; }
 .ib-foot .btn.ghost { margin-left: 4px; }
 @media (prefers-reduced-motion: reduce) { .inbox.inline.reveal { animation: none; } }
+
+/* ---------- 0.27.0 日历上自己加的事件、节日 ---------- */
+.cal-day.has-ev { background: color-mix(in srgb, var(--tint) 9%, transparent); }
+.cal-day.has-ev:hover { background: color-mix(in srgb, var(--tint) 15%, var(--hover)); }
+.cal-day.has-ev.sel { background: color-mix(in srgb, var(--tint) 12%, var(--accent-soft)); }
+.cal-day .ev, .cal-day .ev-gap { height: 18px; margin: 0 -6px 2px; }
+.cal-day .ev { line-height: 18px; padding: 0 6px; font-size: 11px; font-weight: 650; letter-spacing: .01em;
+  background: var(--ec); color: var(--et); white-space: nowrap; overflow: hidden; text-overflow: clip; cursor: pointer;
+  box-shadow: inset 0 -1px 0 rgb(0 0 0 / 12%); transition: filter .12s; }
+.cal-day .ev:hover { filter: brightness(1.08) saturate(1.1); }
+.cal-day .ev.s { margin-left: 0; border-top-left-radius: 5px; border-bottom-left-radius: 5px; }
+.cal-day .ev.e { margin-right: 0; border-top-right-radius: 5px; border-bottom-right-radius: 5px; text-overflow: ellipsis; }
+.cal-day .ev.draft { opacity: .85; background-image: repeating-linear-gradient(-45deg, rgb(255 255 255 / 18%) 0 6px, transparent 6px 12px); animation: evIn .25s ease-out; }
+.cal-day.other .ev { opacity: .55; }
+@keyframes evIn { from { opacity: 0; transform: scaleX(.92); } }
+
+.ev-list { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px; }
+.ev-row { display: flex; align-items: center; gap: 8px; text-align: left; width: 100%; padding: 7px 10px; border-radius: 9px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; transition: background .12s; }
+.ev-row:hover { background: var(--hover); }
+.ev-row i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.ev-row span { color: var(--muted); font-size: 12px; }
+.ev-row .ic { margin-left: auto; width: 14px; height: 14px; color: var(--faint); }
+.ev-add { display: flex; align-items: center; gap: 6px; margin: 0 0 12px; padding: 6px 10px; border: 1px dashed var(--line); border-radius: 9px;
+  background: none; color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; transition: color .12s, border-color .12s; }
+.ev-add:hover { color: var(--accent); border-color: var(--accent); }
+.ev-add .ic { width: 14px; height: 14px; }
+.ev-form { margin: 0 0 14px; padding: 12px 14px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line);
+  border-left: 4px solid var(--ec); box-shadow: var(--shadow-sm); display: flex; flex-direction: column; gap: 9px; animation: evIn .2s ease-out; }
+.ev-form-t { font-size: 12px; font-weight: 650; color: var(--text-2); }
+.ev-form .ev-title { height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-size: 14px; }
+.ev-form .ev-title:focus { outline: none; border-color: var(--ec); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ec) 22%, transparent); }
+.ev-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-2); }
+.ev-line input[type="date"] { height: 28px; padding: 0 6px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-size: 12.5px; }
+.ev-hint { color: var(--faint); font-size: 11.5px; }
+.ev-colors { gap: 7px; }
+.ev-sw { width: 22px; height: 22px; border-radius: 50%; border: 2px solid transparent; padding: 0; cursor: pointer; position: relative;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 8%); transition: transform .12s; }
+.ev-sw:hover { transform: scale(1.12); }
+.ev-sw.on { border-color: var(--panel); box-shadow: 0 0 0 2px var(--text-2); }
+.ev-pick { background: conic-gradient(#ff3b30, #ffcc00, #34c759, #00c7be, #007aff, #af52de, #ff2d55, #ff3b30); overflow: hidden; }
+.ev-pick input { opacity: 0; position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
+.ev-yearly { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2); cursor: pointer; width: fit-content; }
+.ev-btns { display: flex; align-items: center; gap: 6px; }
+.ev-btns .spacer { flex: 1; }
+.ev-btns .btn.primary { background: var(--ec); border-color: var(--ec); color: var(--et); }
+.ev-btns .btn.primary:hover { filter: brightness(1.06); background: var(--ec); }
+.ev-btns .danger-t { color: var(--danger); }
+.ev-pill { font-size: 11px; font-weight: 650; line-height: 17px; padding: 0 7px; border-radius: 9px; background: var(--ec); color: var(--et); white-space: nowrap; align-self: center; }

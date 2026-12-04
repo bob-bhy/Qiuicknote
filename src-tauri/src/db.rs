@@ -89,6 +89,8 @@ pub(crate) fn init(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(crate::detail::SCHEMA)?;
     // 0.23.0：跟进记录
     conn.execute_batch(crate::follow::SCHEMA)?;
+    // 0.27.0：日历上自己加的事件、节日
+    conn.execute_batch(crate::events::SCHEMA)?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version < 1 {
         // 0.2.0：置顶

@@ -3180,7 +3180,7 @@ dependencies = [
 
 [[package]]
 name = "quicknote"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -3200,6 +3200,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
  "tokio",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

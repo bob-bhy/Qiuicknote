@@ -268,6 +268,7 @@ function go(view, category = '') {
   state.clearArmed = false;
   state.dayFilter = null;
   state.todayGroup = null;
+  state.evForm = null;
   if (view === 'plan') state.planWeek = null;
   $('search').value = '';
   draft = null;
@@ -357,6 +358,7 @@ function renderHead() {
     const m = state.calMonth || new Date();
     sub = `${m.getFullYear()} 年 ${m.getMonth() + 1} 月`;
     extra = `<div class="spacer"></div><div class="cal-head">
+      <button class="btn sm" data-act="ev-new" title="在日历上标一件事或一个节日，比如去旅游（可以跨好几天）、生日">${icon('plus')}加事件</button>
       <button class="btn sm" data-act="cal-today">今天</button>
       <button class="icon-btn" data-act="cal-prev" title="上个月">${icon('chevronLeft')}</button>
       <button class="icon-btn" data-act="cal-next" title="下个月">${icon('chevronRight')}</button></div>`;
@@ -563,7 +565,7 @@ function next7Groups(items) {
     const tag = info.off ? ` · ${info.off}放假` : info.work ? ` · ${info.work}调休上班` : info.fest ? ` · ${info.festName}` : '';
     const wkend = (d.getDay() === 0 || d.getDay() === 6) && !info.work;
     const over = state.adv && state.adv.overloads.some((o) => o.day === key) ? ' · 排得有点满' : '';
-    h += `<div class="day7 ${list.length ? '' : 'empty7'} ${info.off || (wkend && !info.work) ? 'rest' : ''} ${over ? 'over7' : ''}" data-date="${key}">` + sec(dayTitle(d) + tag + over, list.length || '', '', 'd:' + key) +
+    h += `<div class="day7 ${list.length ? '' : 'empty7'} ${info.off || (wkend && !info.work) ? 'rest' : ''} ${over ? 'over7' : ''}" data-date="${key}">` + evSec(sec(dayTitle(d) + tag + over, list.length || '', '', 'd:' + key), key) +
       (list.length ? box(list, true) : `<div class="none7">没有安排${i ? '' : '，今天可以轻松点'}</div>`) + '</div>';
   }
   return h;
@@ -644,7 +646,7 @@ async function renderList() {
   if (view === 'next7' && plain) h += overloadCards();
   if ((view === 'later' || view === 'upcoming') && plain) h += suggCard();
   if (tok !== renderSeq) return;
-  if (view === 'next7' && !state.category) await ensureHolidays();
+  if (view === 'next7' && !state.category) { await ensureHolidays(); await loadNext7Events(); }
   if (tok !== renderSeq) return;
   let shown = items;
   if (canDayFilter() && items.length) {
@@ -702,6 +704,8 @@ async function refresh() {
   const pin = listEl.querySelector('.plan-input');
   if (state.view === 'plan' && (state.planRemind !== null || (pin && pin.value.trim()))) return;
   if (state.view === 'settings' && listEl.querySelector('.settings')) return;
+  // 日历上正在加 / 改事件
+  if (state.view === 'calendar' && state.evForm) return;
   // 日报里改过的，不刷新
   if (state.view === 'report' && (state.report.edited !== null || state.report.busy)) return;
   await renderList();
@@ -721,7 +725,9 @@ document.querySelector('.page').addEventListener('click', async (e) => {
     await renderCalendar();
     return slideIn(listEl.querySelector('.cal'), act === 'cal-prev' ? -1 : 1);
   }
+  if (act.startsWith('ev-')) return evAct(act, btn);
   if (act === 'cal-today') { state.calMonth = null; state.calSel = null; await renderCalendar(); return renderHead(); }
+  if (act === 'cal-day' && state.evForm) return evPickDay(btn.dataset.date);
   if (act === 'cal-day') { state.calSel = btn.dataset.date; updatePreview(); return renderCalendar(); }
   if (act === 'heat-mode') { state.heatMode = btn.dataset.mode; return renderReview(); }
   if (act === 'dayf') {
@@ -1802,34 +1808,52 @@ async function renderCalendar() {
   const tok = renderSeq;
   await ensureHolidays();
   const items = await invoke('list_range', { start: ymd(start), end: ymd(end) });
+  let evs = [];
+  try { evs = await invoke('event_list', { start: ymd(start), end: ymd(new Date(end.getFullYear(), end.getMonth(), end.getDate() - 1)) }); } catch (e) { /* 取不到就只是不显示 */ }
   await loadDetail(items);
   if (tok !== renderSeq) return;
   const byDate = {};
   for (const it of items) (byDate[it.due_at.slice(0, 10)] ||= []).push(it);
+  state.calData = { start, m, byDate, evs };
+  paintCalendar();
+}
 
-  let h = banners() + '<div class="cal">' + ['一', '二', '三', '四', '五', '六', '日'].map((w) => `<div class="cal-wd">周${w}</div>`).join('');
+// 日历格子（自己加的事件画成彩色的条，跨几天就连几格）
+function calGridHtml() {
+  const { start, m, byDate, evs } = state.calData;
+  const today = new Date();
+  const lay = evLayout(evWithDraft(evs), start, 42);
+  let h = '<div class="cal">' + ['一', '二', '三', '四', '五', '六', '日'].map((w) => `<div class="cal-wd">周${w}</div>`).join('');
   for (let i = 0; i < 42; i++) {
     const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
     const key = ymd(d);
     const list = byDate[key] || [];
     const info = dayInfo(d);
+    const ev = evCellHtml(lay[i], i);
     const cls = ['cal-day', d.getMonth() !== m.getMonth() ? 'other' : '', key === ymd(today) ? 'today' : '', key === state.calSel ? 'sel' : '',
-      info.off ? 'off' : '', info.work ? 'work' : ''].join(' ');
+      info.off ? 'off' : '', info.work ? 'work' : '', ev.tint ? 'has-ev' : ''].join(' ');
     const chips = list.slice(0, 3).map((it) => {
       const c = it.done ? 'done' : isOverdue(it) ? 'overdue' : it.needs_review ? 'review' : '';
       ITEM_CACHE.set(it.id, it);
       return `<div class="chip ${c}" data-id="${it.id}" title="${esc(it.title)} · 可以拖到别的日子">${esc(it.title)}</div>`;
     }).join('');
-    const more = list.length > 3 ? `<div class="more">还有 ${list.length - 3} 件</div>` : '';
+    const moreN = Math.max(0, list.length - 3);
+    const more = moreN || ev.hidden ? `<div class="more">${[moreN && `还有 ${moreN} 件`, ev.hidden && `${ev.hidden} 个事件`].filter(Boolean).join(' · ')}</div>` : '';
     const hol = info.off ? `<span class="hol off" title="${esc(info.off)}放假">休</span>` : info.work ? `<span class="hol work" title="${esc(info.work)}调休，要上班">班</span>` : '';
     const tipText = [info.lunar && '农历' + info.lunar, info.festName, info.off && info.off + '放假', info.work && info.work + '调休上班'].filter(Boolean).join(' · ');
-    h += `<div class="${cls}" data-act="cal-day" data-date="${key}" title="${esc(tipText)}"><div class="num"><b>${d.getDate()}</b><span class="lu ${info.fest ? 'fest' : info.term ? 'term' : ''}">${esc(info.text)}</span>${hol}</div>${chips}${more}</div>`;
+    h += `<div class="${cls}" data-act="cal-day" data-date="${key}" title="${esc(tipText)}" ${ev.tint ? `style="--tint:${ev.tint}"` : ''}><div class="num"><b>${d.getDate()}</b><span class="lu ${info.fest ? 'fest' : info.term ? 'term' : ''}">${esc(info.text)}</span>${hol}</div>${ev.html}${chips}${more}</div>`;
   }
-  h += '</div>';
+  return h + '</div>';
+}
+
+function paintCalendar() {
+  const { byDate, evs } = state.calData;
+  let h = banners() + calGridHtml();
   const sel = parseDt(state.calSel + ' 00:00:00');
   const dayItems = (byDate[state.calSel] || []).slice().sort((a, b) => a.done - b.done);
   const selInfo = dayInfoLine(sel);
   h += sec(dayTitle(sel) + (selInfo ? ' · ' + selInfo : ''), dayItems.length ? `${dayItems.length} 件 · 在上面记一条会记在这天` : '在上面记一条会记在这天');
+  h += evDaySection(evs, state.calSel);
   h += dayItems.length ? box(dayItems, true) : '<div class="empty" style="padding:20px 0">这天没有待办</div>';
   listEl.innerHTML = h;
   afterRender();

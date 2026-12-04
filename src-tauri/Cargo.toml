@@ -1,6 +1,6 @@
 [package]
 name = "quicknote"
-version = "0.26.0"
+version = "0.27.0"
 description = "随手记：快捷键记录，AI 整理，到点提醒"
 edition = "2021"
 
@@ -29,3 +29,6 @@ arboard = { version = "3", default-features = false }
 regex = "1"
 base64 = "0.22"
 tokio = { version = "1", features = ["time"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

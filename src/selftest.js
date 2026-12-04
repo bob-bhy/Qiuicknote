@@ -956,6 +956,53 @@
     await settle(400);
     return res.join(' ');
   });
+  await step('日历：自己加事件（跨几天、选颜色）、在日历上点结束那天、改、删', async () => {
+    document.querySelector('#side .nav[data-view="calendar"]').click();
+    await waitFor(() => document.querySelector('.cal-day .lu'));
+    state.calMonth = new Date(2027, 2, 1);
+    state.calSel = '2027-03-08';
+    renderHead();
+    await renderCalendar();
+    document.querySelector('#head [data-act="ev-new"]').click();
+    const t = await waitFor(() => document.getElementById('ev-title'));
+    if (document.activeElement !== t) throw new Error('打开表单后输入框没拿到焦点');
+    t.value = 'EV-TRIP 去旅游';
+    t.dispatchEvent(new Event('input', { bubbles: true }));
+    // 表单开着时点日历上的一天 = 选结束日期
+    document.querySelector('.cal-day[data-date="2027-03-10"]').click();
+    await settle(100);
+    if (document.getElementById('ev-end').value !== '2027-03-10') throw new Error('点日历没改结束日期：' + document.getElementById('ev-end').value);
+    if (!document.querySelector('.cal-day[data-date="2027-03-09"] .ev.draft')) throw new Error('没有预览条');
+    if (document.getElementById('ev-title') !== t || t.value !== 'EV-TRIP 去旅游') throw new Error('预览时输入框被重画了');
+    document.querySelector('.ev-sw[data-c="#34C759"]').click();
+    await settle(50);
+    document.querySelector('[data-act="ev-save"]').click();
+    await waitFor(() => !state.evForm && document.querySelector('.cal-day[data-date="2027-03-08"] .ev[data-eid]'));
+    const evs = await invoke('event_list', { start: '2027-03-01', end: '2027-03-31' });
+    const ev = evs.find((e) => e.title === 'EV-TRIP 去旅游');
+    if (!ev || ev.start !== '2027-03-08' || ev.end !== '2027-03-10' || ev.color !== '#34C759') throw new Error('存的不对：' + JSON.stringify(evs));
+    const bar = (d) => document.querySelector(`.cal-day[data-date="${d}"] .ev[data-eid="${ev.id}"]`);
+    if (!bar('2027-03-09') || !bar('2027-03-10') || bar('2027-03-11') || bar('2027-03-07')) throw new Error('条没连上那三天');
+    if (!bar('2027-03-08').textContent.includes('EV-TRIP') || bar('2027-03-09').textContent.includes('EV-TRIP')) throw new Error('名字应该只写在第一天');
+    if (getComputedStyle(bar('2027-03-08')).backgroundColor !== 'rgb(52, 199, 89)') throw new Error('颜色不对：' + getComputedStyle(bar('2027-03-08')).backgroundColor);
+    // 跨周的：周一那格再写一次名字；每年都有的，第二年也出来
+    const id2 = await invoke('event_save', { id: null, title: 'EV-WEEK', start: '2027-03-13', end: '2027-03-16', color: '#FFCC00', yearly: true });
+    await renderCalendar();
+    const b2 = (d) => document.querySelector(`.cal-day[data-date="${d}"] .ev[data-eid="${id2}"]`);
+    if (!b2('2027-03-15') || !b2('2027-03-15').textContent.includes('EV-WEEK') || b2('2027-03-14').textContent.includes('EV-WEEK')) throw new Error('跨周的条不对');
+    if (!(await invoke('event_list', { start: '2028-03-01', end: '2028-03-31' })).some((e) => e.id === id2 && e.start === '2028-03-13')) throw new Error('每年的第二年没出来');
+    // 点条修改，再删掉
+    bar('2027-03-09').click();
+    await waitFor(() => state.evForm && state.evForm.id === ev.id && document.querySelector('[data-act="ev-del"]'));
+    document.querySelector('[data-act="ev-del"]').click();
+    await waitFor(() => !state.evForm && !document.querySelector(`.ev[data-eid="${ev.id}"]`));
+    await invoke('event_delete', { id: id2 });
+    if ((await invoke('event_list', { start: '2027-03-01', end: '2027-03-31' })).length) throw new Error('没删干净');
+    state.calMonth = null; state.calSel = null;
+    document.querySelector('#side .nav[data-view="today"]').click();
+    await settle(400);
+    return ev.color;
+  });
   await step('设置分页：一次只显示一页', async () => {
     document.querySelector('#side .nav[data-view="settings"]').click();
     await waitFor(() => document.querySelector('.set-tabs'));
