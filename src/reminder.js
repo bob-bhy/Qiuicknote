@@ -138,24 +138,30 @@ function wrapupCard(w) {
       <div class="wu-acts"><button class="mini" data-wu="tomorrow" title="改到明天，时间不变">明天</button><button class="mini" data-wu="week" title="改到${esc(w.week_label)}，时间不变">${esc(w.week_label)}</button><button class="mini ghost" data-wu="drop" title="删掉这一条">不做了</button></div>
     </div>`;
   }).join('');
+  // 周五：本周计划的回顾也在这里，不另外弹
+  const [pd, pt] = w.plan || [0, 0];
+  const plan = w.plan ? `<div class="wu-plan">${icon('target')}<span class="grow">本周计划完成了 ${pd} / ${pt} 项${pt > pd ? `，还有 ${pt - pd} 项` : ''}</span><button class="mini" data-wu="plan">看看</button></div>` : '';
   if (!w.items.length) {
     return `<div class="rem plan wu wu-all" data-wrap="1">
       <div class="t">${icon('award')}收尾完成</div>
-      <div class="bt">${w.done_today ? `今天做完了 ${w.done_today} 件，` : ''}剩下的都安排好了。下班吧，明天见。</div>
+      <div class="bt">${w.done_today ? `今天做完了 ${w.done_today} 件，` : ''}剩下的都安排好了。${new Date().getDay() === 5 ? '周末愉快。' : '下班吧，明天见。'}</div>
+      ${plan}
       <div class="b"><button class="btn sm primary" data-wu="close">下班</button></div>
     </div>`;
   }
   return `<div class="rem plan wu" data-wrap="1">
     <div class="t">${icon('moon')}下班前收个尾</div>
     <div class="w">${w.done_today ? `今天做完了 ${w.done_today} 件，` : ''}还有 ${w.items.length} 件没做完，一条条安排一下</div>
+    ${plan}
     <div class="wu-list">${rows}</div>
     <div class="b"><button class="btn sm primary" data-wu="all-tomorrow">剩下的都推到明天</button><button class="btn sm" data-wu="close">先这样</button></div>
   </div>`;
 }
 
 function wrapupHeight(w) {
-  if (!w.items.length) return 120;
-  return 128 + w.items.reduce((sum, it) => sum + (it.title.length > 14 ? 66 : 50), 0);
+  const p = w.plan ? 40 : 0;
+  if (!w.items.length) return 120 + p;
+  return 128 + p + w.items.reduce((sum, it) => sum + (it.title.length > 14 ? 66 : 50), 0);
 }
 
 // 把还没删的「不做了」都删掉
@@ -171,7 +177,9 @@ async function flushDrops() {
 async function wrapAction(act, btn) {
   const row = btn.closest('.wu-row');
   const id = row ? Number(row.dataset.id) : null;
-  if (act === 'done') {
+  if (act === 'plan') {
+    await invoke('plan_prompt_act', { kind: 'end', act: 'open' });
+  } else if (act === 'done') {
     row.classList.add('rem-done');
     await sleep(240);
     await invoke('complete_item', { id });
@@ -205,7 +213,7 @@ async function refresh() {
   lastWrap = wrap;
   // 全部安排好了：「收尾完成」停几秒自己收起
   clearTimeout(wrapDoneTimer);
-  if (wrap && !wrap.items.length) wrapDoneTimer = setTimeout(() => invoke('wrapup_act', { act: 'close' }), 6000);
+  if (wrap && !wrap.items.length && !wrap.plan) wrapDoneTimer = setTimeout(() => invoke('wrapup_act', { act: 'close' }), 6000);
   if (!items.length && !prompts.length && !brief && !hint && !wrap) {
     collapsed = false;
     await invoke('hide_window', { label: 'reminder' });

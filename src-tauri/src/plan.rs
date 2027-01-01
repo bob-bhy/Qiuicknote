@@ -611,6 +611,18 @@ pub fn fire_prompts(conn: &Connection, now: NaiveDateTime, monday_on: bool, frid
     Ok(fired)
 }
 
+/// 周五要回顾的本周计划：（做完几项，一共几项）。不是周五、这周没写计划、已经看过了就没有
+pub fn week_end(conn: &Connection, now: NaiveDateTime) -> rusqlite::Result<Option<(i64, i64)>> {
+    if now.weekday() != chrono::Weekday::Fri {
+        return Ok(None);
+    }
+    let week = week_key(now.date());
+    if prompt_state(conn, &week, "end")?.as_deref() == Some("done") {
+        return Ok(None);
+    }
+    Ok(Some(counts(conn, &week)?).filter(|c| c.1 > 0))
+}
+
 /// 正在提醒的（显示在提醒弹窗里）
 pub fn alerting(conn: &Connection, now: NaiveDateTime) -> rusqlite::Result<Vec<Prompt>> {
     let week = week_key(now.date());

@@ -150,11 +150,12 @@
     return 'ok';
   });
   await step('回顾页', async () => {
-    document.querySelector('#side .streak-card').click();
+    document.querySelector('#side [data-view="review"]').click();
     await settle(800);
     const cells = document.querySelectorAll('#list .heat.big .hc[data-d]').length;
     if (!cells) throw new Error('热力图没显示');
-    if (document.querySelectorAll('#list .tiles .tile').length !== 4) throw new Error('统计卡片不对');
+    if (document.querySelectorAll('#list .review-card').length !== 1 || document.querySelector('#list .tiles, #list .adv-week')) throw new Error('回顾页应该只有一份回顾');
+    if (document.querySelectorAll('#list .rv-tile').length < 4) throw new Error('回顾里的数字不对');
     const s = await invoke('stats', { start: ymd(new Date()) });
     if (!s.recorded_today || s.streak < 1) throw new Error('今天记过了，连续天数应该至少 1：' + JSON.stringify(s));
     document.querySelector('#side .nav[data-view="today"]').click();
@@ -1112,15 +1113,19 @@
     await invoke('delete_item', { id: it.id });
     return `${label} → ${got.due_at}`;
   });
-  await step('AI 洞察：回顾页的本周洞察', async () => {
+  await step('AI 洞察：回顾页里「这周的发现」', async () => {
     document.querySelector('#side [data-view="review"]').click();
+    // 前面的步骤翻到过上个月：翻回本周才有
+    await until(() => document.querySelector('#list .review-card'));
+    document.querySelector('#list [data-act="rev-kind"][data-kind="week"]').click();
+    const facts = (await invoke('week_insight')).facts.length;
     let card = null;
-    for (let i = 0; i < 10 && !card; i++) { await settle(300); card = document.querySelector('#list .adv-week'); }
-    if (!card) throw new Error('回顾页没有本周洞察');
+    for (let i = 0; i < 10 && !card; i++) { await settle(300); card = document.querySelector('#list .review-card .wk-part'); }
+    if (!card && facts) throw new Error('回顾里没有这周的发现');
     const a = await invoke('advise_get');
     document.querySelector('#side .nav[data-view="today"]').click();
     await settle(400);
-    return card.querySelectorAll('.wk-f').length + ' 条 · 超载 ' + a.overloads.length + ' · 建议 ' + a.sugg.length;
+    return facts + ' 条 · 超载 ' + a.overloads.length + ' · 建议 ' + a.sugg.length;
   });
   await step('在分类下记一条 → 归到这个分类，不跳走', async () => {
     const cat = (await invoke('get_settings')).categories[0];
@@ -1204,12 +1209,18 @@
     await invoke('delete_item', { id: it.id });
     return bg + ' → ' + bg2;
   });
-  await step('左栏连续记录：按月的日历格', async () => {
+  await step('左栏连续记录：平时一行，点一下展开这个月的日历格', async () => {
+    localStorage.removeItem('streak-open');
     await renderSide();
+    if (document.querySelector('#side .month-heat')) throw new Error('没收成一行');
+    document.querySelector('#side .streak-card').click();
+    if (!(await until(() => document.querySelector('#side .month-heat')))) throw new Error('点了没展开');
     const cells = document.querySelectorAll('#side .month-heat .mc[data-d]').length;
     const today = document.querySelector('#side .month-heat .mc.today');
     if (!today || Number(today.textContent) !== new Date().getDate()) throw new Error('本月日历格里没有今天');
     if (cells !== new Date().getDate()) throw new Error(`格子数不对：${cells}`);
+    document.querySelector('#side .streak-card').click();
+    if (!(await until(() => !document.querySelector('#side .month-heat')))) throw new Error('再点没收起');
     return cells + ' 天';
   });
   await step('多选：批量完成、删除和撤销、清空已完成和撤销', async () => {

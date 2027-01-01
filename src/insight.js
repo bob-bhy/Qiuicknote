@@ -130,6 +130,7 @@ async function periodCard() {
     ${tile('有记录', r.active_days, `/ ${r.days} 天`, busiest)}
     ${r.plan_total ? tile('周计划', r.plan_done, `/ ${r.plan_total}`, `划掉 ${Math.round((r.plan_done / r.plan_total) * 100)}%`) : ''}
   </div>`;
+  if (isWeek && r.current) h += await weekPart();
   // 时间花在哪
   const bars = (list, colorOf, label) => {
     if (!list.length) return '';
@@ -180,7 +181,11 @@ async function reviewAction(act, btn) {
       btn.disabled = true;
       btn.textContent = 'AI 正在写…';
       try {
-        await invoke('review_summarize', { period: state.revData.key });
+        // 本周的「发现」一起重写
+        const cur = state.revData.current && state.revData.key.startsWith('week:');
+        const jobs = [invoke('review_summarize', { period: state.revData.key })];
+        if (cur) jobs.push(invoke('week_refresh').catch(() => false));
+        await Promise.all(jobs);
       } finally {
         await renderReview();
       }

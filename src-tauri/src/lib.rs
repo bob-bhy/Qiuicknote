@@ -762,9 +762,10 @@ fn tick(app: &AppHandle) {
             let _ = db::mark_fired(&db, it.id, next, t);
         }
         let _ = plan::ensure_carry(&db, t);
-        let prompted = plan::fire_prompts(&db, t, mon, fri).unwrap_or(false);
+        // 周五的回顾并进下班收尾，不单独弹
+        let prompted = plan::fire_prompts(&db, t, mon, fri && !wrapup::covers_week_end(t, wrap.0, wrap.1)).unwrap_or(false);
         // 下班收尾（自检时不按时间弹，由自检自己打开）
-        let wrap = selftest_path().is_none() && wrapup::check(&db, t, wrap.0, wrap.1, wrap.2).unwrap_or(false);
+        let wrap = selftest_path().is_none() && wrapup::check(&db, t, wrap.0, wrap.1, wrap.2, fri).unwrap_or(false);
         let prompted = prompted || wrap;
         (!due.is_empty() || prompted, db::pending_ai(&db, t).unwrap_or_default())
     };
@@ -3316,8 +3317,9 @@ fn wrapup_open(app: AppHandle) -> R<()> {
 /// 提醒窗口里要显示的下班收尾
 #[tauri::command]
 fn wrapup_alert(st: State<AppState>) -> R<Option<wrapup::Wrapup>> {
+    let friday = st.settings.lock().unwrap().plan_friday;
     let db = st.db.lock().unwrap();
-    wrapup::alert(&db, now()).map_err(es)
+    wrapup::alert(&db, now(), friday).map_err(es)
 }
 
 /// 收尾卡片上的按钮：close 收完了；tomorrow 剩下的全部推到明天再收起
@@ -3334,6 +3336,10 @@ fn wrapup_act(app: AppHandle, st: State<AppState>, act: String) -> R<usize> {
     {
         let db = st.db.lock().unwrap();
         wrapup::set_state(&db, t.date(), "done").map_err(es)?;
+        // 周五的收尾里已经带着本周计划，收起就算回顾过了
+        if plan::week_end(&db, t).map_err(es)?.is_some() {
+            plan::prompt_act(&db, "end", "ok", t).map_err(es)?;
+        }
     }
     emit_changed(&app);
     Ok(ids.len())
