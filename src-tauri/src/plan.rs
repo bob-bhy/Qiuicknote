@@ -592,7 +592,8 @@ pub fn fire_prompts(conn: &Connection, now: NaiveDateTime, monday_on: bool, frid
         None => true,
         Some(s) => s.strip_prefix("snooze:").and_then(parse_dt).map(|t| now >= t).unwrap_or(false),
     };
-    if monday_on && now >= mon.and_time(NaiveTime::from_hms_opt(9, 0, 0).unwrap()) {
+    // 周四以后才开机（或者刚装上）就不说「新的一周」了
+    if monday_on && now >= mon.and_time(NaiveTime::from_hms_opt(9, 0, 0).unwrap()) && now.date() < mon + Duration::days(3) {
         let s = prompt_state(conn, &week, "start")?;
         if due(&s) {
             set_prompt(conn, &week, "start", "alert")?;
@@ -615,6 +616,10 @@ pub fn alerting(conn: &Connection, now: NaiveDateTime) -> rusqlite::Result<Vec<P
     let week = week_key(now.date());
     let mut out = Vec::new();
     for kind in ["start", "end"] {
+        // 周一弹出来一直没理的，到周四就收起来
+        if kind == "start" && now.date() >= monday(now.date()) + Duration::days(3) {
+            continue;
+        }
         if prompt_state(conn, &week, kind)?.as_deref() == Some("alert") {
             let (done, total) = counts(conn, &week)?;
             let carried = conn.query_row(
@@ -824,6 +829,8 @@ mod tests {
         let c2 = mem();
         assert!(!fire_prompts(&c2, t("2026-11-30 10:00"), false, false).unwrap());
         assert!(!fire_prompts(&c2, t("2026-11-30 21:00"), true, true).unwrap());
+        // 周五才开机：不说「新的一周」
+        assert!(!fire_prompts(&c2, t("2026-12-04 10:00"), true, true).unwrap());
     }
 
     #[test]

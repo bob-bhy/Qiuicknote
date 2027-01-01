@@ -62,7 +62,24 @@ pub fn extract_json(text: &str) -> Option<AiOut> {
     if end < start {
         return None;
     }
-    serde_json::from_str(&text[start..=end]).ok()
+    from_json(&text[start..=end])
+}
+
+/// 读 AI 给的 JSON：有的模型会把空的字段写成 null，当成没写，免得整条都读不出来
+pub fn from_json<T: serde::de::DeserializeOwned>(json: &str) -> Option<T> {
+    fn drop_nulls(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(m) => {
+                m.retain(|_, x| !x.is_null());
+                m.values_mut().for_each(drop_nulls);
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(drop_nulls),
+            _ => {}
+        }
+    }
+    let mut v: serde_json::Value = serde_json::from_str(json).ok()?;
+    drop_nulls(&mut v);
+    serde_json::from_value(v).ok()
 }
 
 pub async fn organize(
@@ -218,6 +235,12 @@ mod tests {
         let pl = plan(&p, now);
         assert_eq!(pl.kind, Kind::Remind);
         assert_eq!(pl.due_at, parse_dt("2026-11-29 17:00"));
+    }
+
+    #[test]
+    fn null_fields_are_ok() {
+        let out = extract_json(r#"{"title":"报价","note":null,"category":null,"datetime":null,"date_only":null,"priority":null}"#).unwrap();
+        assert_eq!((out.title.as_str(), out.note.as_str(), out.date_only), ("报价", "", false));
     }
 
     #[test]

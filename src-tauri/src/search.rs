@@ -62,7 +62,8 @@ fn snippet(text: &str, w: &str) -> String {
         return flat.chars().take(40).collect();
     };
     let chars: Vec<char> = flat.chars().collect();
-    let at = flat[..pos.min(flat.len())].chars().count();
+    // 位置按小写后的文字数（有的字母变小写后字节数会变，直接拿去切原文会出错）
+    let at = low[..pos].chars().count().min(chars.len());
     let start = at.saturating_sub(14);
     let end = (at + w.chars().count() + 22).min(chars.len());
     let mut s: String = chars[start..end].iter().collect();
@@ -162,6 +163,13 @@ pub fn search(conn: &Connection, q: &str) -> rusqlite::Result<Results> {
 mod tests {
     use super::*;
     use crate::timeparse::{parse, parse_dt, plan};
+
+    #[test]
+    fn snippet_survives_odd_letters() {
+        // İ 变小写后多一个字节、K（开尔文）变小写后少两个字节
+        assert!(snippet("İİİİ中文备注 报价单", "报价").contains("报价"));
+        assert!(snippet("KKKK中文备注 报价单", "报价").contains("报价"));
+    }
 
     #[test]
     fn finds_everywhere_with_all_words() {

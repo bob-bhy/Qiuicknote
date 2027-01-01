@@ -445,7 +445,7 @@ struct AiEdit {
 pub fn parse_edit(content: &str, items: &[Item], shown: &[i64]) -> Option<EditOut> {
     let s = content.find('{')?;
     let e = content.rfind('}')?;
-    let out: AiEdit = serde_json::from_str(content.get(s..=e)?).ok()?;
+    let out: AiEdit = crate::ai::from_json(content.get(s..=e)?)?;
     let mut changes: Vec<Change> = Vec::new();
     for c in out.changes {
         if !shown.contains(&c.id) || changes.iter().any(|x| x.item.id == c.id) {

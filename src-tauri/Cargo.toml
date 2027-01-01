@@ -1,6 +1,6 @@
 [package]
 name = "quicknote"
-version = "0.27.0"
+version = "0.28.0"
 description = "随手记：快捷键记录，AI 整理，到点提醒"
 edition = "2021"
 
@@ -12,7 +12,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png", "devtools", "macos-private-api"] }
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
@@ -32,3 +32,10 @@ tokio = { version = "1", features = ["time"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+# 正式版：去掉调试信息、整体优化，安装包更小、启动更快
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = "s"
+strip = true

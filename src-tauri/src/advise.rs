@@ -454,7 +454,7 @@ pub fn move_to(conn: &Connection, id: i64, to: NaiveDateTime, now: NaiveDateTime
         "UPDATE items SET kind = ?2, due_at = ?3, next_remind_at = ?4, needs_review = 0, alerting = 0, last_fired_at = NULL WHERE id = ?1",
         params![id, plan.kind.as_str(), plan.due_at.map(fmt_dt), plan.next_remind_at.map(|n| fmt_dt(n.max(now)))],
     )?;
-    Ok(())
+    crate::db::keep_user_time(conn, id)
 }
 
 // ---------- 待安排：建议放哪天 ----------
@@ -719,11 +719,14 @@ struct Rec {
     created: NaiveDateTime,
     done_at: Option<NaiveDateTime>,
     postponed: i64,
+    /// 最近一次跟进
+    followed: Option<NaiveDateTime>,
 }
 
 fn all_recent(conn: &Connection, since: NaiveDateTime) -> rusqlite::Result<Vec<Rec>> {
     let mut st = conn.prepare(
-        "SELECT title, raw, category, kind, due_at, created_at, done_at, postponed, done FROM items
+        "SELECT title, raw, category, kind, due_at, created_at, done_at, postponed, done,
+                (SELECT MAX(at) FROM follow_logs l WHERE l.item_id = items.id) FROM items
          WHERE done = 0 OR created_at >= ?1 OR done_at >= ?1",
     )?;
     let rows = st.query_map([fmt_dt(since)], |r| {
@@ -736,6 +739,7 @@ fn all_recent(conn: &Connection, since: NaiveDateTime) -> rusqlite::Result<Vec<R
             created: parse_dt(&r.get::<_, String>(5)?).unwrap_or(NaiveDateTime::MIN),
             done_at: if r.get::<_, i64>(8)? != 0 { r.get::<_, Option<String>>(6)?.as_deref().and_then(parse_dt) } else { None },
             postponed: r.get(7)?,
+            followed: r.get::<_, Option<String>>(9)?.as_deref().and_then(parse_dt),
         })
     })?;
     rows.collect()
@@ -763,7 +767,8 @@ pub fn week_facts(conn: &Connection, now: NaiveDateTime) -> rusqlite::Result<Vec
     // 1. 客户 / 单号很久没动静：有没做完的事，或者最近 4 个月提过 2 次以上
     let mut last: BTreeMap<String, (NaiveDateTime, i64, bool, String)> = BTreeMap::new();
     for r in &recs {
-        let act = r.done_at.unwrap_or(r.created).max(r.created);
+        // 跟进过也算有动静
+        let act = r.done_at.unwrap_or(r.created).max(r.created).max(r.followed.unwrap_or(r.created));
         for c in codes_of(&format!("{} {}", r.title, r.raw)) {
             let e = last.entry(c).or_insert((NaiveDateTime::MIN, 0, false, String::new()));
             if act > e.0 {

@@ -42,7 +42,7 @@ function collapseOpen() {
 
 // 点到的是「空白」：不是按钮、输入框、链接，不在展开的面板、菜单、提示、多选条里
 const NOT_BLANK = 'button, a, input, textarea, select, label, summary, [data-act], [contenteditable], .detail, .edit, .follow, .plan-remind, '
-  + '.ctx-menu, .toast, .bulk, #composer, .settings, #side, .toolbar, .cal, .chip, .pl, .psec, .adv, .brief, .focus-card';
+  + '.ctx-menu, .toast, .bulk, #composer, .settings, #side, .toolbar, .cal, .chip, .pl, .psec, .adv, .brief, .focus';
 document.addEventListener('click', (e) => {
   if (e.button !== 0 || e.defaultPrevented) return;
   const t = e.target;

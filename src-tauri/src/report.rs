@@ -391,7 +391,7 @@ pub fn week(conn: &Connection, d: NaiveDate, categories: &[String], now: NaiveDa
         n_plan = todo.len();
         let lines: Vec<String> = todo
             .iter()
-            .map(|t| if t.due < b { format!("{}（本周没做完，顺延）", t.title) } else { format!("{} {}", wd(t.due.date()), t.title) })
+            .map(|t| if t.due < b && t.due > now { format!("{}（本{}）", t.title, wd(t.due.date())) } else if t.due < b { format!("{}（本周没做完，顺延）", t.title) } else { format!("{} {}", wd(t.due.date()), t.title) })
             .collect();
         doc.add("下周计划".into(), numbered(&lines));
     }

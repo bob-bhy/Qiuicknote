@@ -175,9 +175,9 @@ async function render() {
   if (editId !== null) return;
   const seq = ++renderSeq;
   const added = addedIds();
-  const [items, upcoming, s] = await Promise.all([
+  const [items, next7, s] = await Promise.all([
     invoke('widget_items', { extra: added }),
-    invoke('list_items', { view: 'upcoming', category: null, query: null }),
+    invoke('list_items', { view: 'next7', category: null, query: null }),
     invoke('get_settings'),
   ]);
   if (seq !== renderSeq || editId !== null) return;
@@ -214,7 +214,7 @@ async function render() {
   listEl.innerHTML = html;
 
   const tomorrow = ymd(startOfTomorrow());
-  const nTomorrow = upcoming.filter((it) => it.due_at && it.due_at.startsWith(tomorrow) && !shown.has(it.id)).length;
+  const nTomorrow = next7.filter((it) => it.due_at && it.due_at.startsWith(tomorrow) && !shown.has(it.id)).length;
   $('wg-foot').innerHTML = nTomorrow ? `明天还有 ${nTomorrow} 件` : '';
   window.__wgReady = true;
 }

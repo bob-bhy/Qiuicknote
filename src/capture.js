@@ -18,7 +18,7 @@ const ask = askPanel(document.getElementById('cap-panel'), {
   onApplied: (changes) => {
     busy = true;
     setHint(changedText(changes), 'ok');
-    setTimeout(hide, 1200);
+    hideTimer = setTimeout(hide, 1200);
   },
   onResize: fitWindow,
 });
@@ -61,6 +61,7 @@ function fitWindow() {
 
 // 窗口一出来就能打字：输入框在关窗时清空，这里不再清，免得把刚打的字吞掉
 async function onOpen() {
+  clearTimeout(hideTimer);
   busy = false;
   // 弹出来时轻轻放大、淡入
   capBox.classList.remove('pop');
@@ -75,13 +76,17 @@ async function onOpen() {
     inp.value = pre;
     inp.select();
     setHint('已带入刚复制的内容 · 回车保存');
-  }
+  } else if (inp.value.trim()) setHint('上次没写完的 · 回车保存 · 直接打字就换掉');
   updatePreview();
 }
 
-function hide() {
+let hideTimer = null;
+// 点到别处收起的（比如切去查单号），打了一半的字留着，再打开接着写；按 Esc、保存了才清空
+function hide(keep = false) {
+  clearTimeout(hideTimer);
   mic.cancel();
-  inp.value = '';
+  if (!keep) inp.value = '';
+  else if (inp.value) inp.select(); // 再打开时是选中的：直接打字就换成新的，按方向键接着写
   pv.innerHTML = '';
   msgEl.textContent = '';
   invoke('hide_window', { label: 'capture' });
@@ -141,7 +146,7 @@ async function save(v) {
     pv.innerHTML = '';
     setHint(`已记到「${targetName(item)}」${item.kind !== 'none' && item.due_at ? ' · ' + fmtWhen(item) : ''}${streak}`, 'ok');
     inp.value = '';
-    setTimeout(hide, streak ? 1500 : 900);
+    hideTimer = setTimeout(hide, streak ? 1500 : 900);
   } catch (err) {
     inp.value = v;
     setHint('保存失败：' + err, 'err');
@@ -185,7 +190,7 @@ inp.addEventListener('keydown', async (e) => {
 document.getElementById('cap-panel').addEventListener('click', () => setTimeout(() => inp.focus(), 0));
 
 // 点到别处就收起；录音时不收（第一次用麦克风系统会弹窗问权限）
-window.addEventListener('blur', () => { if (!busy && !mic.active) hide(); });
+window.addEventListener('blur', () => { if (!busy && !mic.active) hide(true); });
 
 // 不弹浏览器的右键菜单（输入框里保留剪切、复制、粘贴）
 document.addEventListener('contextmenu', (e) => { if (!(e.target.closest && e.target.closest('input, textarea'))) e.preventDefault(); });

@@ -331,6 +331,8 @@
   });
   // ---------- AI 助手（CI 里没有 AI Key，测本地规则这条路） ----------
   await step('今日简报', async () => {
+    // 上一遍自检可能展开过，软件会记住；先恢复成默认的收起
+    localStorage.removeItem('brief-open');
     document.querySelector('#side .nav[data-view="today"]').click();
     await settle(900);
     const card = document.querySelector('#list .brief');
@@ -344,6 +346,11 @@
     const it = await invoke('add_item', { raw: '今天 23:00 更新 CRM 客户资料' });
     for (let i = 0; i < 3; i++) await invoke('snooze_item', { id: it.id, mode: 'tomorrow' });
     await settle(900);
+    // 简报平时收成一行：点一下展开才有提醒
+    const mini = document.querySelector('#list [data-act="brief-show"]');
+    if (!mini || !mini.textContent.includes('拖着的')) throw new Error('收起的简报没写有几件拖着的');
+    mini.click();
+    await settle(600);
     const row = [...document.querySelectorAll('#list .nudge.postponed')].find((e) => e.textContent.includes('CRM'));
     if (!row) throw new Error('推了 3 次，简报里没有提醒');
     row.querySelector('[data-act="nudge-someday"]').click();
@@ -596,14 +603,14 @@
     if (!focusT().includes('RT-NV')) {
       // 前面的步骤可能留下了更急的事：换到它为止
       for (let i = 0; i < 8 && card && !focusT().includes('RT-NV') && card.querySelector('[data-act="focus-skip"]'); i++) {
-        card.querySelector('.fc-f [data-act="focus-skip"]').click();
+        card.querySelector('[data-act="focus-skip"]').click();
         await settle(900);
         card = document.querySelector('#list .focus');
       }
     }
     if (!focusT().includes('RT-NV')) throw new Error('没挑到今天截止的付尾款：' + card.textContent);
     if (!card.querySelector('.fc-why').textContent.includes('前要完成')) throw new Error('理由不对：' + card.querySelector('.fc-why').textContent);
-    card.querySelector('.fc-f [data-act="focus-done"]').click();
+    card.querySelector('[data-act="focus-done"]').click();
     await settle(1600);
     card = document.querySelector('#list .focus');
     if (!card || !card.classList.contains('done')) throw new Error('做完以后没有显示做完了');
@@ -1091,6 +1098,7 @@
     // 前面的步骤可能在待安排里留了很多条：设成高，排在建议的最前面
     await invoke('set_prio', { id: it.id, level: 'high' });
     state.suggMore = true;
+    localStorage.setItem('sugg-open', '1');
     document.querySelector('#side .nav[data-view="upcoming"]').click();
     let row = null;
     for (let i = 0; i < 10 && !row; i++) { await settle(300); row = document.querySelector(`#list .sg-row[data-id="${it.id}"]`); }

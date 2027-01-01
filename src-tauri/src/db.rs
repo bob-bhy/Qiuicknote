@@ -453,8 +453,10 @@ pub fn apply_ai(
     needs_review: bool,
 ) -> rusqlite::Result<()> {
     conn.execute(
-        "UPDATE items SET title = CASE WHEN title_edited = 1 THEN title ELSE ?2 END, note = ?3, category = ?4, kind = ?5, due_at = ?6,
-             next_remind_at = CASE WHEN last_fired_at IS NULL AND done = 0 THEN ?7 ELSE next_remind_at END,
+        "UPDATE items SET title = CASE WHEN title_edited = 1 THEN title ELSE ?2 END, note = CASE WHEN TRIM(note) = '' THEN ?3 ELSE note END, category = ?4,
+             kind = CASE WHEN last_fired_at IS NULL AND postponed = 0 THEN ?5 ELSE kind END,
+             due_at = CASE WHEN last_fired_at IS NULL AND postponed = 0 THEN ?6 ELSE due_at END,
+             next_remind_at = CASE WHEN last_fired_at IS NULL AND postponed = 0 AND done = 0 THEN ?7 ELSE next_remind_at END,
              needs_review = ?8, ai_status = 'done'
          WHERE id = ?1 AND ai_status IN ('pending', 'failed', 'nokey')",
         params![
@@ -638,6 +640,7 @@ pub fn set_title(conn: &Connection, id: i64, title: &str, now: NaiveDateTime) ->
             "INSERT INTO corrections (raw, result, created_at) VALUES (?1, ?2, ?3)",
             params![it.raw, result.to_string(), fmt_dt(now)],
         )?;
+        conn.execute("DELETE FROM corrections WHERE id NOT IN (SELECT id FROM corrections ORDER BY id DESC LIMIT 50)", [])?;
     }
     Ok(())
 }
@@ -726,6 +729,13 @@ pub fn range(conn: &Connection, start: &str, end: &str) -> rusqlite::Result<Vec<
 pub fn delete(conn: &Connection, id: i64) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM items WHERE id = ?1", [id])?;
     conn.execute("DELETE FROM subtasks WHERE item_id = ?1", [id])?;
+    conn.execute("DELETE FROM follow_logs WHERE item_id = ?1", [id])?;
+    Ok(())
+}
+
+/// 用户自己动过时间（稍后提醒、推到明天、已跟进、接受建议……）：还在等 AI 整理的就不再整理，免得把时间改回去
+pub fn keep_user_time(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    conn.execute("UPDATE items SET ai_status = 'user' WHERE id = ?1 AND ai_status IN ('pending', 'failed', 'nokey')", [id])?;
     Ok(())
 }
 
@@ -734,7 +744,7 @@ pub fn snooze(conn: &Connection, id: i64, next: NaiveDateTime) -> rusqlite::Resu
         "UPDATE items SET alerting = 0, next_remind_at = ?2 WHERE id = ?1",
         params![id, fmt_dt(next)],
     )?;
-    Ok(())
+    keep_user_time(conn, id)
 }
 
 /// 稍后再提醒到 when。when 在今天以后的：到点提醒的待办日期也改过去（今天的列表里就不显示了），
@@ -755,7 +765,7 @@ pub fn snooze_until(conn: &Connection, id: i64, when: NaiveDateTime, now: NaiveD
         "UPDATE items SET alerting = 0, due_at = ?2, next_remind_at = ?3, needs_review = 0, postponed = postponed + ?4 WHERE id = ?1",
         params![id, opt(new_due), fmt_dt(when), pushed as i64],
     )?;
-    Ok(())
+    keep_user_time(conn, id)
 }
 
 /// 推到明天：今天或已过期的待办，日期改到明天（时刻不变），明天 9:00 提醒。
@@ -777,7 +787,7 @@ pub fn postpone_to_tomorrow(conn: &Connection, id: i64, now: NaiveDateTime) -> r
         "UPDATE items SET alerting = 0, due_at = ?2, next_remind_at = ?3, needs_review = 0, postponed = postponed + 1 WHERE id = ?1",
         params![id, opt(new_due), if it.kind == Kind::None { None } else { Some(fmt_dt(next)) }],
     )?;
-    Ok(())
+    keep_user_time(conn, id)
 }
 
 /// 到点（或关机期间错过）需要弹出的提醒。
@@ -1004,6 +1014,30 @@ mod tests {
         let n7 = list(&c, "next7", None, None, t0).unwrap();
         assert_eq!(n7.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(), ["今天晚上8点发货", "AE-HPC 下周三提醒我跟进一下"]);
         assert_eq!(n.next7, 2);
+    }
+
+    #[test]
+    fn ai_keeps_time_and_note_the_user_set() {
+        let c = mem();
+        let t = parse_dt("2026-11-30 10:00").unwrap();
+        let p = plan(&parse("今天下午3点 GB-LC 报价", t), t);
+        let ai = plan(&parse("今天下午3点 GB-LC 报价", t), t);
+        // 还没整理就推到了明天：AI 不再改时间
+        let a = insert(&c, "今天下午3点 GB-LC 报价", "GB-LC 报价", &p, t).unwrap();
+        postpone_to_tomorrow(&c, a, t).unwrap();
+        apply_ai(&c, a, "给 GB-LC 报价", "", "", &ai, false).unwrap();
+        assert_eq!(get(&c, a).unwrap().unwrap().due_at.as_deref(), Some("2026-12-01 15:00:00"));
+        // 已跟进到下周也一样
+        let b = insert(&c, "今天下午3点 GB-LC 报价", "GB-LC 报价", &p, t).unwrap();
+        crate::follow::follow_up(&c, b, parse_dt("2026-12-07 09:00").unwrap(), "", "", t).unwrap();
+        apply_ai(&c, b, "给 GB-LC 报价", "", "", &ai, false).unwrap();
+        assert_eq!(get(&c, b).unwrap().unwrap().due_at.as_deref(), Some("2026-12-07 09:00:00"));
+        // 先写了备注：AI 整理标题，但不冲掉备注
+        let d = insert(&c, "今天下午3点 GB-LC 报价", "GB-LC 报价", &p, t).unwrap();
+        c.execute("UPDATE items SET note = '联系人 Kevin' WHERE id = ?1", [d]).unwrap();
+        apply_ai(&c, d, "给 GB-LC 报价", "AI 写的", "", &ai, false).unwrap();
+        let it = get(&c, d).unwrap().unwrap();
+        assert_eq!((it.title.as_str(), it.note.as_str()), ("给 GB-LC 报价", "联系人 Kevin"));
     }
 
     #[test]
