@@ -313,6 +313,10 @@ fn remember_widget_rect(w: &tauri::Window) {
         return;
     }
     let (Ok(p), Ok(sz)) = (w.outer_position(), w.inner_size()) else { return };
+    // Windows 最小化时会报一个 (-32000, -32000) 的位置，不能记
+    if p.x <= -30000 || p.y <= -30000 {
+        return;
+    }
     let st = w.app_handle().state::<AppState>();
     let mut s = st.settings.lock().unwrap();
     // 收成竖边时不记（记的是展开时的位置和大小）
@@ -346,10 +350,11 @@ fn widget_alive() {
 /// - 拔掉外接显示器、改了分辨率或缩放：小窗留在已经不存在的屏幕上。
 /// - Windows 上透明窗口的网页进程崩了（睡眠唤醒、显卡驱动重置后偶尔会）：窗口还在，但整个是透明的。
 fn guard_widget(app: &AppHandle) {
-    let (on, rect, folded) = {
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    let (on, rect, folded, pinned) = {
         let st = app.state::<AppState>();
         let s = st.settings.lock().unwrap();
-        (s.widget_on, s.widget_rect.clone(), s.widget_folded)
+        (s.widget_on, s.widget_rect.clone(), s.widget_folded, s.widget_top)
     };
     let Some(w) = app.get_webview_window("widget") else { return };
     if !on {
@@ -389,7 +394,7 @@ fn guard_widget(app: &AppHandle) {
             *WIDGET_PING.lock().unwrap() = Some(std::time::Instant::now());
             let _ = w.reload();
         }
-        win_desktop::raise_on_desktop(&w);
+        win_desktop::raise_on_desktop(&w, pinned);
     }
 }
 
@@ -409,8 +414,8 @@ mod win_desktop {
     use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, SetWindowPos, ShowWindowAsync, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SW_SHOWNOACTIVATE,
+        GetClassNameW, GetForegroundWindow, GetWindowLongW, SetWindowPos, ShowWindowAsync, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, WS_EX_TOPMOST,
     };
 
     fn hwnd(w: &tauri::WebviewWindow) -> Option<HWND> {
@@ -425,19 +430,36 @@ mod win_desktop {
 
     static ON_DESKTOP: AtomicBool = AtomicBool::new(false);
 
-    /// 用户切到桌面（点了「显示桌面」、或者点了桌面空白处）时，把小窗提到最上面一次，不抢焦点
-    pub fn raise_on_desktop(w: &tauri::WebviewWindow) {
+    /// 「显示桌面」（Win+D）会把桌面本身提到所有普通窗口上面，小窗没关、也没最小化，只是被桌面盖住了；
+    /// 普通窗口自己提不上来，只有「最前面」那一层盖得过。所以看桌面的时候临时放到最前面，
+    /// 换到别的窗口时再放回普通那一层、排在那个窗口后面，不挡着人。用户自己钉在最前面的（pinned）不动。
+    pub fn raise_on_desktop(w: &tauri::WebviewWindow, pinned: bool) {
         let fg = unsafe { GetForegroundWindow() };
+        let Some(h) = hwnd(w) else { return };
+        // 没有前台窗口（正在切换）、点的是小窗自己：保持现在的样子
+        if fg.is_null() || fg == h {
+            return;
+        }
         let mut buf = [0u16; 32];
-        let n = if fg.is_null() { 0 } else { unsafe { GetClassNameW(fg, buf.as_mut_ptr(), buf.len() as i32) } };
+        let n = unsafe { GetClassNameW(fg, buf.as_mut_ptr(), buf.len() as i32) };
         let class = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
-        let desk = class == "WorkerW" || class == "Progman";
-        if desk && !ON_DESKTOP.swap(true, Ordering::Relaxed) {
-            if let Some(h) = hwnd(w) {
-                unsafe { SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+        // 点了任务栏：可能还在看桌面，也先不动
+        if class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd" {
+            return;
+        }
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+        if class == "WorkerW" || class == "Progman" {
+            if !ON_DESKTOP.swap(true, Ordering::Relaxed) {
+                unsafe { SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, flags) };
             }
-        } else if !desk {
-            ON_DESKTOP.store(false, Ordering::Relaxed);
+        } else if ON_DESKTOP.swap(false, Ordering::Relaxed) && !pinned {
+            unsafe {
+                SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                // 排到正在用的窗口后面；那个窗口自己就在最前面那层的话不用排（跟着它会又变成最前面）
+                if GetWindowLongW(fg, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0 {
+                    SetWindowPos(h, fg, 0, 0, 0, 0, flags);
+                }
+            }
         }
     }
 }
@@ -484,7 +506,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 let on = !app.state::<AppState>().settings.lock().unwrap().autostart;
                 let _ = set_autostart(app, on);
             }
-            "quit" => app.exit(0),
+            "quit" => {
+                save_widget_rect(app);
+                app.exit(0)
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, ev| {
@@ -627,7 +652,7 @@ fn spawn_ai(app: &AppHandle, id: i64) {
 
 async fn run_ai(app: AppHandle, id: i64) {
     let st = app.state::<AppState>();
-    let (raw, s, examples, fixed_cat) = {
+    let (raw, s, examples, fixed_cat, recorded) = {
         let db = st.db.lock().unwrap();
         let Ok(Some(it)) = db::get(&db, id) else { return };
         if !matches!(it.ai_status.as_str(), "pending" | "failed" | "nokey") {
@@ -637,7 +662,7 @@ async fn run_ai(app: AppHandle, id: i64) {
         let ex = db::recent_corrections(&db, 10).unwrap_or_default();
         // 已经有分类（在某个分类下记的、或整理前手动改过）：保留，不让 AI 改
         let fixed = (!it.category.is_empty()).then(|| it.category.clone());
-        (it.raw, st.settings.lock().unwrap().clone(), ex, fixed)
+        (it.raw, st.settings.lock().unwrap().clone(), ex, fixed, parse_dt(&it.created_at))
     };
     let cfgs = ai_cfgs(&s);
     if cfgs.is_empty() {
@@ -648,7 +673,8 @@ async fn run_ai(app: AppHandle, id: i64) {
         emit_changed(&app);
         return;
     }
-    let t = now();
+    // 「明天」「下周三」按记下来的那一刻算：断网后隔天重试、过几天才填 AI Key，日期也不会跟着往后跑
+    let t = recorded.unwrap_or_else(now);
     let hint = timeparse::describe(&timeparse::parse(&raw, t));
     for cfg in &cfgs {
         match ai::organize(cfg, &raw, t, &s.categories, &hint, &examples).await {
@@ -707,6 +733,12 @@ fn ai_title(title: &str, raw: &str, t: NaiveDateTime) -> String {
 
 // ---------- 定时检查 ----------
 
+/// 到了弹简报的时间、又没超过 5 个小时（设在晚上的，到零点为止；不能直接拿时刻相加，过了 24 点会绕回凌晨）
+fn brief_window(t: NaiveDateTime, at: chrono::NaiveTime) -> bool {
+    let start = t.date().and_time(at);
+    t >= start && t < start + chrono::Duration::hours(5)
+}
+
 fn tick(app: &AppHandle) {
     let st = app.state::<AppState>();
     let t = now();
@@ -749,7 +781,7 @@ fn tick(app: &AppHandle) {
     kick_advise(app);
     // 每天到点（默认 10:00）以后第一次检查时生成今日简报和洞察，有事要说就弹出来（过了 5 个小时才开机就不弹了）
     // 自检时不按时间弹（弹窗会抢焦点、在后台重写简报，打乱正在点的界面），简报由自检自己调用
-    if brief_on && selftest_path().is_none() && t.time() >= brief_at && t.time() < brief_at + chrono::Duration::hours(5) {
+    if brief_on && selftest_path().is_none() && brief_window(t, brief_at) {
         let key = format!("brief-state:{}", t.date());
         let fresh = {
             let db = st.db.lock().unwrap();
@@ -1584,10 +1616,11 @@ fn nudge_act(app: AppHandle, st: State<AppState>, key: String, act: String) -> R
             "someday" => {
                 let id: i64 = key.strip_prefix("item:").and_then(|v| v.parse().ok()).ok_or("不是待办提醒")?;
                 db.execute(
-                    "UPDATE items SET kind = 'none', due_at = NULL, next_remind_at = NULL, alerting = 0, needs_review = 0, postponed = 0 WHERE id = ?1",
+                    "UPDATE items SET kind = 'none', due_at = NULL, next_remind_at = NULL, alerting = 0, needs_review = 0, postponed = 0, repeat_rule = '' WHERE id = ?1",
                     [id],
                 )
                 .map_err(es)?;
+                db::keep_user_time(&db, id).map_err(es)?;
             }
             _ => return Err("不认识的操作".into()),
         }
@@ -2249,9 +2282,10 @@ async fn edit_propose(app: AppHandle, raw: String) -> R<ask::EditOut> {
 
 /// 用户确认后执行改动，返回改了的 id
 #[tauri::command]
-fn edit_apply(app: AppHandle, st: State<AppState>, changes: Vec<ask::Apply>) -> R<Vec<i64>> {
+fn edit_apply(app: AppHandle, st: State<AppState>, changes: Vec<ask::Apply>) -> R<Option<u64>> {
     let t = now();
-    let mut ok = Vec::new();
+    let mut dels = Vec::new();
+    let mut token = None;
     {
         let db = st.db.lock().unwrap();
         for c in &changes {
@@ -2265,6 +2299,9 @@ fn edit_apply(app: AppHandle, st: State<AppState>, changes: Vec<ask::Apply>) -> 
                     }
                     let plan = timeparse::plan_for(kind, due, t);
                     db::user_update(&db, c.id, &it.title, &it.category, &plan, t).map_err(es)?;
+                    if kind == Kind::None {
+                        db::set_repeat(&db, c.id, "").map_err(es)?;
+                    }
                 }
                 "rename" => {
                     let title = c.title.as_deref().unwrap_or("").trim();
@@ -2278,17 +2315,18 @@ fn edit_apply(app: AppHandle, st: State<AppState>, changes: Vec<ask::Apply>) -> 
                     plan::on_item_done(&db, c.id, t).map_err(es)?;
                 }
                 "delete" => {
-                    db::delete(&db, c.id).map_err(es)?;
-                    detail::delete_for_item(&db, &att_root(&st), c.id).map_err(es)?;
-                    plan::on_item_deleted(&db, c.id).map_err(es)?;
+                    dels.push(c.id);
                 }
                 _ => continue,
             }
-            ok.push(c.id);
+        }
+        // 和列表上的删除一样能撤销
+        if !dels.is_empty() {
+            token = Some(trash::delete(&db, &st.data_dir, &dels).map_err(es)?);
         }
     }
     emit_changed(&app);
-    Ok(ok)
+    Ok(token)
 }
 
 /// 随口问：本地找出相关的记录，有 AI 时让 AI 用一两句话回答
@@ -2386,7 +2424,8 @@ async fn add_item(app: AppHandle, raw: String, on_date: Option<String>, category
     let t = now();
     if let Some(d) = on_date.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) {
         if timeparse::parse(&raw, t).date.is_none() {
-            raw = format!("{}月{}日 {raw}", d.month(), d.day());
+            // 带上年份：不带的话，翻到去年、后年的日历上记，会被当成最近的那个几月几日
+            raw = format!("{}年{}月{}日 {raw}", d.year(), d.month(), d.day());
         }
     }
     let (no_time_today, category) = {
@@ -2602,7 +2641,8 @@ fn preview_item(st: State<AppState>, raw: String, on_date: Option<String>) -> Pr
     let mut raw = raw.trim().to_string();
     if let Some(d) = on_date.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) {
         if timeparse::parse(&raw, t).date.is_none() {
-            raw = format!("{}月{}日 {raw}", d.month(), d.day());
+            // 带上年份：不带的话，翻到去年、后年的日历上记，会被当成最近的那个几月几日
+            raw = format!("{}年{}月{}日 {raw}", d.year(), d.month(), d.day());
         }
     }
     let (no_time_today, cats) = {
@@ -3552,6 +3592,7 @@ async fn install_update(app: AppHandle) -> R<Option<String>> {
     let path = update::download(&found.asset).await?;
     match update::install(&path)? {
         update::Installed::Restarting => {
+            save_widget_rect(&app);
             app.exit(0);
             Ok(None)
         }
@@ -3580,6 +3621,8 @@ fn save_settings(app: AppHandle, st: State<AppState>, mut s: settings::Settings)
     // 备份文件夹、开机启动、关窗提示也在别处单独改
     s.backup_dir = old.backup_dir.clone();
     s.close_hint_done = old.close_hint_done;
+    // 「窗口置顶」在主窗口右上角点，设置页开着时点了也不能被冲掉
+    s.main_on_top = old.main_on_top;
     // 桌面小窗在小窗上、托盘里随时改，设置页里也是点了就生效
     s.widget_on = old.widget_on;
     s.widget_top = old.widget_top;
@@ -3725,6 +3768,8 @@ pub fn run() {
             let (hotkey, autostart, on_top) = (s.hotkey.clone(), s.autostart, s.main_on_top);
             let (hk_main, hk_widget) = (s.hotkey_main.clone(), s.hotkey_widget.clone());
             trash::purge(&data_dir);
+            // 上次正在写简报时软件退出了：清掉「正在写」的记号，今天照样会弹
+            let _ = conn.execute("DELETE FROM kv WHERE key LIKE 'brief-state:%' AND value = 'making'", []);
             app.manage(AppState {
                 db: Mutex::new(conn),
                 settings: Mutex::new(s),
@@ -3991,4 +4036,19 @@ pub fn run() {
                 show_main(_app);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brief_window_does_not_wrap_at_midnight() {
+        let t = |s: &str| parse_dt(s).unwrap();
+        let at = |h| chrono::NaiveTime::from_hms_opt(h, 0, 0).unwrap();
+        assert!(brief_window(t("2026-12-01 10:00"), at(10)) && brief_window(t("2026-12-01 14:59"), at(10)));
+        assert!(!brief_window(t("2026-12-01 09:59"), at(10)) && !brief_window(t("2026-12-01 15:00"), at(10)));
+        // 设在晚上 8 点以后的也要弹
+        assert!(brief_window(t("2026-12-01 20:30"), at(20)) && brief_window(t("2026-12-01 23:59"), at(21)));
+    }
 }

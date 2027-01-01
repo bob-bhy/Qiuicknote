@@ -1,15 +1,16 @@
 // ---------- AI 助手：今日简报、拖延提醒、AI 起草周计划 ----------
 // 用到 main.js 里的 state、invoke、listEl、toast、renderList 等
 
-const briefHiddenKey = () => 'brief-hidden-' + ymd(new Date());
+// 简报平时收成一行（待办才是主角），点一下展开；展开、收起会记住
+const BRIEF_OPEN = 'brief-open';
 
 // 「今天」页顶上的简报卡片
 async function briefCard() {
   let b;
   try { b = await invoke('daily_brief'); } catch (e) { return ''; }
   state.brief = b;
-  if (localStorage.getItem(briefHiddenKey()) === '1') {
-    return `<button class="brief mini" data-act="brief-show" title="展开今日简报">${icon('sparkle')}<b>今日简报</b><span class="tx">${esc(b.text)}</span>${icon('down')}</button>`;
+  if (localStorage.getItem(BRIEF_OPEN) !== '1') {
+    return `<button class="brief mini" data-act="brief-show" title="展开今日简报">${icon('sparkle')}<b>今日简报</b><span class="tx">${esc(b.text)}</span>${b.facts.nudges.length ? `<span class="bn-n">${b.facts.nudges.length} 件拖着的</span>` : ''}${icon('down')}</button>`;
   }
   const at = b.at ? parseDt(b.at) : null;
   const sub = b.making ? 'AI 正在写…' : b.ai && at ? `AI 写于 ${pad(at.getHours())}:${pad(at.getMinutes())}` : '';
@@ -45,10 +46,10 @@ function nudgeRow(n) {
 async function assistAction(act, btn) {
   switch (act) {
     case 'brief-hide':
-      localStorage.setItem(briefHiddenKey(), '1');
+      localStorage.removeItem(BRIEF_OPEN);
       return renderList();
     case 'brief-show':
-      localStorage.removeItem(briefHiddenKey());
+      localStorage.setItem(BRIEF_OPEN, '1');
       return renderList();
     case 'brief-refresh': {
       btn.classList.add('spin');

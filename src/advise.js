@@ -58,6 +58,10 @@ function overloadCards() {
 function suggCard() {
   const a = state.adv;
   if (!a || (!a.sugg.length && !a.making)) return '';
+  if (localStorage.getItem('sugg-open') !== '1') {
+    const tx = a.sugg.length ? `待安排里 ${a.sugg.length} 条，想好了放哪天：${a.sugg.slice(0, 3).map((s) => s.title).join('、')}` : 'AI 正在排…';
+    return `<button class="brief mini" data-act="sg-open" title="展开看看">${icon('sparkle')}<b>帮你排个日子</b><span class="tx">${esc(tx)}</span>${icon('down')}</button>`;
+  }
   const ai = a.sugg.some((s) => s.ai);
   const sub = a.making ? 'AI 正在排…' : ai ? 'AI 看了每天排了多少、事情急不急' : '按每天排了多少、事情急不急排的';
   const all = state.suggMore ? a.sugg : a.sugg.slice(0, 6);
@@ -68,7 +72,8 @@ function suggCard() {
     </div>`).join('');
   return `<div class="adv sugg ${a.making ? 'busy' : ''}">
     <div class="adv-h">${icon('sparkle')}<b>帮你排个日子</b><span class="sub">${sub}</span><span class="sp"></span>
-      ${hasKey() ? `<button class="icon-btn xs" data-act="sg-refresh" title="让 AI 重新排">${icon('refresh')}</button>` : ''}</div>
+      ${hasKey() ? `<button class="icon-btn xs" data-act="sg-refresh" title="让 AI 重新排">${icon('refresh')}</button>` : ''}
+      <button class="icon-btn xs" data-act="sg-fold" title="收起">${icon('up')}</button></div>
     ${rows ? `<div class="sg-list">${rows}</div>` : ''}
     ${a.sugg.length > 6 ? `<button class="btn sm ghost sg-more" data-act="sg-more">${state.suggMore ? '收起' : `展开全部 ${a.sugg.length} 条`}</button>` : ''}
     <div class="adv-f">${a.sugg.length ? `<button class="btn sm primary" data-act="sg-all">全部接受（${a.sugg.length} 条）</button><span class="hint">接受后那天上午 9 点提醒，之后还能改</span>` : ''}
@@ -93,6 +98,10 @@ async function weekCard() {
 
 async function adviseAction(act, btn) {
   switch (act) {
+    case 'sg-open': case 'sg-fold':
+      if (act === 'sg-open') localStorage.setItem('sugg-open', '1');
+      else localStorage.removeItem('sugg-open');
+      return renderList();
     case 'ov-apply': case 'ov-ok': {
       const day = btn.closest('.adv').dataset.day;
       btn.disabled = true;

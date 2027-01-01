@@ -91,8 +91,9 @@ function askPanel(box, opt = {}) {
     if (!cur || cur.kind !== 'edit' || !cur.out || !cur.picked.size || cur.applying) return false;
     cur.applying = true;
     const changes = cur.out.changes.filter((_, i) => cur.picked.has(i));
+    let token = null;
     try {
-      await invoke('edit_apply', {
+      token = await invoke('edit_apply', {
         changes: changes.map((c) => ({ id: c.item.id, action: c.action, kind: c.kind, due_at: c.due_at, title: c.title })),
       });
     } catch (err) {
@@ -102,7 +103,7 @@ function askPanel(box, opt = {}) {
       return false;
     }
     close();
-    if (opt.onApplied) opt.onApplied(changes);
+    if (opt.onApplied) opt.onApplied(changes, token);
     return true;
   }
 
@@ -148,14 +149,15 @@ function askPanel(box, opt = {}) {
   };
 }
 
-// 改完以后的撤销：把改之前的样子改回去（删除的找不回来，不给撤销）
-function undoChanges(changes) {
-  if (changes.some((c) => c.action === 'delete')) return null;
+// 改完以后的撤销：把改之前的样子改回去；删除的按编号恢复
+function undoChanges(changes, token) {
   return async () => {
+    if (token) await invoke('undo_delete', { token });
     for (const c of changes) {
       const o = c.item;
+      if (c.action === 'delete') continue;
       if (c.action === 'done') await invoke('reopen_item', { id: o.id });
-      else await invoke('update_item', { id: o.id, title: o.title, category: o.category, kind: o.kind, dueAt: o.kind === 'none' ? null : o.due_at });
+      else await invoke('update_item', { id: o.id, title: o.title, category: o.category, kind: o.kind, dueAt: o.kind === 'none' ? null : o.due_at, repeat: o.repeat || '' });
     }
   };
 }

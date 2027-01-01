@@ -205,10 +205,10 @@ pub fn parse_ai(content: &str, raw: &str, now: NaiveDateTime, categories: &[Stri
     let list: Vec<AiItem> = {
         let obj = content.find('{').zip(content.rfind('}')).filter(|(a, b)| a < b);
         let arr = content.find('[').zip(content.rfind(']')).filter(|(a, b)| a < b);
-        let from_obj = obj.and_then(|(a, b)| serde_json::from_str::<AiList>(&content[a..=b]).ok()).filter(|l| !l.items.is_empty());
+        let from_obj = obj.and_then(|(a, b)| ai::from_json::<AiList>(&content[a..=b])).filter(|l| !l.items.is_empty());
         match from_obj {
             Some(l) => l.items,
-            None => arr.and_then(|(a, b)| serde_json::from_str::<Vec<AiItem>>(&content[a..=b]).ok())?,
+            None => arr.and_then(|(a, b)| ai::from_json::<Vec<AiItem>>(&content[a..=b]))?,
         }
     };
     let mut out: Vec<Draft> = Vec::new();

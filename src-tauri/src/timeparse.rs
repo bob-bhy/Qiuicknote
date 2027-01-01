@@ -208,10 +208,8 @@ fn find_date(text: &str, today: NaiveDate) -> Option<(NaiveDate, usize)> {
     }
     if let Some(c) = RE_MD.captures(text) {
         if let (Some(m), Some(d)) = (cn_num(&c[1]), cn_num(&c[2])) {
-            if let Some(mut dd) = NaiveDate::from_ymd_opt(today.year(), m, d) {
-                if dd < today {
-                    dd = NaiveDate::from_ymd_opt(today.year() + 1, m, d).unwrap_or(dd);
-                }
+            // 今年的已经过了就是明年的；2 月 29 日往后找到有这一天的那年
+            if let Some(dd) = (0..9).filter_map(|n| NaiveDate::from_ymd_opt(today.year() + n, m, d)).find(|dd| *dd >= today) {
                 return Some((dd, c.get(0)?.end()));
             }
         }
@@ -266,15 +264,14 @@ fn find_date(text: &str, today: NaiveDate) -> Option<(NaiveDate, usize)> {
     }
     if let Some(c) = RE_DAY.captures(text) {
         if let Some(n) = cn_num(&c[1]) {
-            if let Some(mut d) = NaiveDate::from_ymd_opt(today.year(), today.month(), n) {
-                if d < today {
-                    let (y, m) = if today.month() == 12 {
-                        (today.year() + 1, 1)
-                    } else {
-                        (today.year(), today.month() + 1)
-                    };
-                    d = NaiveDate::from_ymd_opt(y, m, n).unwrap_or(d);
-                }
+            // 这个月的已经过了、或者这个月没有 31 号：往后找到有这一天的那个月
+            let d = (0..12)
+                .filter_map(|k| {
+                    let m0 = today.month0() + k;
+                    NaiveDate::from_ymd_opt(today.year() + (m0 / 12) as i32, m0 % 12 + 1, n)
+                })
+                .find(|d| *d >= today);
+            if let Some(d) = d {
                 return Some((d, c.get(0)?.end()));
             }
         }
@@ -704,6 +701,19 @@ mod tests {
     }
     fn plan_of(text: &str) -> Plan {
         plan(&parse(text, now()), now())
+    }
+
+    #[test]
+    fn days_missing_in_a_month() {
+        let p = |text: &str, now: &str| parse(text, parse_dt(now).unwrap()).date.unwrap().to_string();
+        // 11 月没有 31 号、1 月 30 日说 29 号（平年 2 月没有）
+        assert_eq!(p("31号付款", "2026-11-10 09:00"), "2026-12-31");
+        assert_eq!(p("29号对账", "2027-01-30 09:00"), "2027-03-29");
+        assert_eq!(p("5号对账", "2026-12-10 09:00"), "2027-01-05");
+        assert_eq!(p("2月29日生日", "2027-01-05 09:00"), "2028-02-29");
+        assert_eq!(p("3月1日交货", "2026-12-10 09:00"), "2027-03-01");
+        // 日历上点了去年的一天：就是去年
+        assert_eq!(p("2025年3月4日 补记", "2027-01-05 09:00"), "2025-03-04");
     }
 
     #[test]

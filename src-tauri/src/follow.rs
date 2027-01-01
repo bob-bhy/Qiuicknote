@@ -92,7 +92,7 @@ fn reschedule(conn: &Connection, id: i64, next: NaiveDateTime, now: NaiveDateTim
          WHERE id = ?1",
         params![id, Kind::Remind.as_str(), plan.due_at.map(fmt_dt), remind.map(fmt_dt)],
     )?;
-    Ok(())
+    crate::db::keep_user_time(conn, id)
 }
 
 /// 已跟进时可以标的「在等谁」只有「客户」「内部」两个。不认识的（比如老版本的「采购」「财务」）都算「内部」，空的就是不标

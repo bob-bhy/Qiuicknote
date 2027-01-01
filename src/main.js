@@ -54,7 +54,7 @@ const MODEL_SUGGEST = {
 
 const state = {
   view: 'today', category: '', query: '', settings: null, counts: null,
-  openRaw: new Set(), editing: null, titleEdit: null, confirmDel: null, flashId: null,
+  editing: null, titleEdit: null, confirmDel: null, flashId: null,
   catEdit: null, catAdding: false, catConfirmDel: null,
   update: null, updating: false, updateMsg: '', hotkeyError: null,
   calMonth: null, calSel: null, models: {},
@@ -617,8 +617,8 @@ function banners() {
       : `<div class="banner info">${icon('refresh')}<div class="grow">有新版本 ${esc(state.update.version)}。<a data-act="install-update">现在更新</a>${state.update.notes ? `<div class="notes">${esc(state.update.notes)}</div>` : ''}</div></div>`;
   }
   if (state.hotkeyError) h += `<div class="banner">${icon('bell')}<div class="grow">${esc(state.hotkeyError)} <a data-act="go-settings">去设置</a></div></div>`;
-  if (!hasKey() && ['today', 'next7', 'upcoming', 'later'].includes(state.view) && !state.query) {
-    h += `<div class="banner">${icon('sparkle')}<div class="grow">还没设置 AI：现在按本地规则识别时间、去掉标题里的时间话。<a data-act="go-settings">去设置 AI</a></div></div>`;
+  if (!hasKey() && state.view === 'today' && !state.query && localStorage.getItem('ai-tip-off') !== '1') {
+    h += `<div class="banner">${icon('sparkle')}<div class="grow">还没设置 AI：现在按本地规则识别时间、去掉标题里的时间话。<a data-act="go-settings">去设置 AI</a></div><button class="icon-btn xs" data-act="ai-tip-off" title="知道了，不再提示（设置里随时能填）">${icon('x')}</button></div>`;
   }
   return h;
 }
@@ -690,7 +690,22 @@ function afterRender() {
   }
 }
 
+// 后台说待办变了：等一小会儿再刷新。自己点的操作做完会马上刷新一次，这时就不用再画第二遍；
+// 窗口藏在托盘里的时候先不画，等打开时再画。
+let refreshTimer = null;
+let refreshStale = false;
+function refreshSoon() {
+  if (document.hidden && !window.__qnSelftest) { refreshStale = true; return; }
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refresh, 50);
+}
+function refreshIfStale() { if (refreshStale && !document.hidden) refreshSoon(); }
+document.addEventListener('visibilitychange', refreshIfStale);
+window.addEventListener('focus', refreshIfStale);
+
 async function refresh() {
+  clearTimeout(refreshTimer);
+  refreshStale = false;
   if (state.catEdit === null && !state.catAdding) await renderSide();
   renderOnTop();
   // 正在改的时候不刷新，免得输入的内容被冲掉
@@ -718,6 +733,7 @@ document.querySelector('.page').addEventListener('click', async (e) => {
   const act = btn.dataset.act;
   if (act === 'go-settings') return go('settings');
   if (act === 'install-update') return installUpdate();
+  if (act === 'ai-tip-off') { localStorage.setItem('ai-tip-off', '1'); return renderList(); }
   if (act === 'cal-prev' || act === 'cal-next') {
     const m = state.calMonth;
     state.calMonth = new Date(m.getFullYear(), m.getMonth() + (act === 'cal-prev' ? -1 : 1), 1);
@@ -814,7 +830,6 @@ document.querySelector('.page').addEventListener('click', async (e) => {
     else if (act === 'reopen') await invoke('reopen_item', { id });
     else if (act === 'tomorrow') { await invoke('snooze_item', { id, mode: 'tomorrow' }); toast('已推到明天'); }
     else if (act === 'pin') await invoke('toggle_pin', { id });
-    else if (act === 'raw') { state.openRaw.has(id) ? state.openRaw.delete(id) : state.openRaw.add(id); await renderList(); }
     else if (act === 'title') { state.titleEdit = id; state.editing = null; await renderList(); }
     else if (act === 'edit') { state.editing = state.editing === id ? null : id; state.titleEdit = null; await renderList(); }
     else if (act === 'cancel') { state.editing = null; await renderList(); }
@@ -957,8 +972,8 @@ quick.addEventListener('input', () => { clearTimeout(pvTimer); pvTimer = setTime
 // 一句话改待办、随口问：结果显示在输入框下面
 const askBox = askPanel($('ask-box'), {
   onNew: (raw) => addNew(raw),
-  onApplied: (changes) => {
-    const undo = undoChanges(changes);
+  onApplied: (changes, token) => {
+    const undo = undoChanges(changes, token);
     const first = changes.find((c) => c.action !== 'delete' && c.action !== 'done');
     if (first) flash(first.item.id);
     toast(changedText(changes), false, undo ? { action: { label: '撤销', fn: async () => { await undo(); toast('已撤销'); } } } : {});
@@ -1014,7 +1029,8 @@ async function addNew(v) {
     const it = await invoke('add_item', { raw: v, onDate: state.view === 'calendar' ? state.calSel : dayFilterDate(), category: state.category || null });
     await showNewItem(it, before);
   } catch (err) {
-    quick.value = v;
+    // 等的时候又打了新的：把没记上的接在前面，两句都不丢
+    quick.value = quick.value.trim() && quick.value !== v ? `${v} ${quick.value}` : v;
     toast(String(err), true);
   }
 }
@@ -1909,7 +1925,7 @@ async function init() {
   state.update = await invoke('pending_update');
   state.hotkeyError = await invoke('hotkey_error');
   // 先挂上监听再显示，免得中间新记的待办没刷新出来
-  await listen('items-changed', refresh);
+  await listen('items-changed', refreshSoon);
   await listen('update-available', (e) => { state.update = e.payload; refresh(); });
   // 提醒弹窗上点了「打开周计划」
   await listen('open-view', (e) => go(e.payload));
@@ -1934,7 +1950,16 @@ async function init() {
     }
   });
   await refresh();
-  setInterval(refresh, 60000);
+  setInterval(refreshSoon, 60000);
   window.__qnReady = true;
 }
 init();
+
+// 自检脚本只在自检时才载入，平时不占地方
+invoke('selftest_mode').then((on) => {
+  if (!on) return;
+  window.__qnSelftest = true;
+  const s = document.createElement('script');
+  s.src = 'selftest.js';
+  document.body.appendChild(s);
+}).catch(() => {});

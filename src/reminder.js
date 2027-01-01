@@ -198,6 +198,9 @@ async function wrapAction(act, btn) {
 let lastWrap = null;
 
 async function refresh() {
+  // 正在选「到时再提醒」的时间：先不重画，免得选了一半被冲掉
+  const ae = document.activeElement;
+  if (ae && ae.matches && ae.matches('.snooze-custom input') && !collapsed) return;
   const [items, prompts, brief, hint, wrap] = await Promise.all([invoke('alerting_items'), invoke('plan_prompts'), invoke('brief_alert'), invoke('tray_hint'), invoke('wrapup_alert')]);
   lastWrap = wrap;
   // 全部安排好了：「收尾完成」停几秒自己收起
@@ -257,12 +260,20 @@ list.addEventListener('click', async (e) => {
       if (!v) return;
       mode = 'at:' + v.replace('T', ' ');
     }
+    // 选了过去的时间：先说，别让卡片飞走
+    if (mode.startsWith('at:') && parseDt(mode.slice(3)) <= new Date()) {
+      sb.textContent = '要选以后的时间';
+      setTimeout(() => { sb.textContent = '到时再提醒'; }, 2000);
+      return;
+    }
+    if (document.activeElement) document.activeElement.blur();
+    await awayToTray(sb.closest('.rem'));
     try {
-      await awayToTray(sb.closest('.rem'));
       await invoke('snooze_item', { id, mode });
       moreOpen.delete(id);
     } catch (err) {
-      sb.textContent = String(err);
+      // 没推成：卡片放回来
+      await refresh();
     }
     return;
   }

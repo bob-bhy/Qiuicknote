@@ -16,6 +16,7 @@ struct Snap {
     item: Row,
     subtasks: Vec<Row>,
     attachments: Vec<Row>,
+    logs: Vec<Row>,
     /// 周计划里指着这条待办的行
     plan_lines: Vec<i64>,
 }
@@ -74,6 +75,7 @@ pub fn delete(conn: &Connection, data_dir: &Path, ids: &[i64]) -> rusqlite::Resu
         let Some(item) = item.into_iter().next() else { continue };
         let subtasks = rows(conn, "SELECT * FROM subtasks WHERE item_id = ?1", id)?;
         let attachments = rows(conn, "SELECT * FROM attachments WHERE item_id = ?1", id)?;
+        let logs = rows(conn, "SELECT * FROM follow_logs WHERE item_id = ?1", id)?;
         let plan_lines = {
             let mut st = conn.prepare("SELECT id FROM plan_lines WHERE item_id = ?1")?;
             let v = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
@@ -82,8 +84,9 @@ pub fn delete(conn: &Connection, data_dir: &Path, ids: &[i64]) -> rusqlite::Resu
         conn.execute("DELETE FROM items WHERE id = ?1", [id])?;
         conn.execute("DELETE FROM subtasks WHERE item_id = ?1", [id])?;
         conn.execute("DELETE FROM attachments WHERE item_id = ?1", [id])?;
+        conn.execute("DELETE FROM follow_logs WHERE item_id = ?1", [id])?;
         crate::plan::on_item_deleted(conn, id)?;
-        snaps.push(Snap { id, item, subtasks, attachments, plan_lines });
+        snaps.push(Snap { id, item, subtasks, attachments, logs, plan_lines });
     }
     tx.commit()?;
     if snaps.is_empty() {
@@ -134,6 +137,9 @@ pub fn restore(conn: &Connection, data_dir: &Path, token: u64) -> Result<usize, 
         for r in &s.attachments {
             insert(conn, "attachments", r).map_err(|e| e.to_string())?;
         }
+        for r in &s.logs {
+            insert(conn, "follow_logs", r).map_err(|e| e.to_string())?;
+        }
         for l in &s.plan_lines {
             conn.execute("UPDATE plan_lines SET item_id = ?2 WHERE id = ?1 AND item_id IS NULL", [*l, s.id])
                 .map_err(|e| e.to_string())?;
@@ -176,7 +182,9 @@ mod tests {
         crate::detail::sub_add(&c, a, &["问交期".into()], None, t).unwrap();
         crate::detail::add_bytes(&c, &dir.join("attachments"), a, "报价.txt", b"hello", t).unwrap();
         c.execute("UPDATE items SET note = '备注', prio = 'high' WHERE id = ?1", [a]).unwrap();
+        crate::follow::add(&c, a, "note", "客户确认了", t).unwrap();
         let tok = delete(&c, &dir, &[a, b]).unwrap();
+        assert!(crate::follow::logs(&c, a).unwrap().is_empty());
         assert!(tok > 0);
         let n: i64 = c.query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);
@@ -186,6 +194,7 @@ mod tests {
             c.query_row("SELECT note, prio FROM items WHERE id = ?1", [a], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((note.as_str(), prio.as_str()), ("备注", "high"));
         assert_eq!(crate::detail::subtasks(&c, a).unwrap().len(), 1);
+        assert_eq!(crate::follow::logs(&c, a).unwrap().len(), 1);
         assert!(dir.join("attachments").join(a.to_string()).exists());
         // 同一次不能撤销两遍
         assert!(restore(&c, &dir, tok).is_err());

@@ -257,14 +257,6 @@ pub fn delete_attachment(conn: &Connection, root: &Path, id: i64) -> rusqlite::R
     Ok(())
 }
 
-/// 删除待办时：子任务、附件（连文件）一起删
-pub fn delete_for_item(conn: &Connection, root: &Path, item_id: i64) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM subtasks WHERE item_id = ?1", [item_id])?;
-    conn.execute("DELETE FROM attachments WHERE item_id = ?1", [item_id])?;
-    let _ = std::fs::remove_dir_all(root.join(item_id.to_string()));
-    Ok(())
-}
-
 /// 把 from 文件夹里有、to 里没有（或大小不一样）的附件复制过去。返回复制了几个。
 pub fn mirror(from: &Path, to: &Path) -> usize {
     let Ok(rd) = std::fs::read_dir(from) else { return 0 };
@@ -341,9 +333,6 @@ mod tests {
         assert_eq!(mirror(&root.join(id.to_string()), &mirror_to.join(id.to_string())), 0);
         delete_attachment(&c, &root, a.id).unwrap();
         assert!(!root.join(format!("{id}/截图.png")).exists());
-        delete_for_item(&c, &root, id).unwrap();
-        assert!(attachments(&c, &root, id).unwrap().is_empty());
-        assert!(!root.join(id.to_string()).exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
