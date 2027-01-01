@@ -331,6 +331,8 @@
   });
   // ---------- AI 助手（CI 里没有 AI Key，测本地规则这条路） ----------
   await step('今日简报', async () => {
+    // 上一遍自检可能展开过，软件会记住；先恢复成默认的收起
+    localStorage.removeItem('brief-open');
     document.querySelector('#side .nav[data-view="today"]').click();
     await settle(900);
     const card = document.querySelector('#list .brief');
