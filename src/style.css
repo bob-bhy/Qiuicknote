@@ -419,9 +419,7 @@ button.when:hover { background: var(--panel); color: var(--accent-text); box-sha
 
 /* ---------- 热力图（左边栏和回顾页共用） ---------- */
 .heat { --cell: 15px; --gap: 4px; display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, var(--cell)); grid-auto-columns: var(--cell); gap: var(--gap); }
-.heat.side-heat { --cell: 8px; --gap: 2px; }
 .hc { display: block; width: var(--cell, 11px); height: var(--cell, 11px); border-radius: 3px; background: var(--h0); }
-.side-heat .hc { border-radius: 2px; }
 .hc.l1 { background: var(--h1); }
 .hc.l2 { background: var(--h2); }
 .hc.l3 { background: var(--h3); }
@@ -442,25 +440,19 @@ button.when:hover { background: var(--panel); color: var(--accent-text); box-sha
 }
 .streak-card:hover { border-color: var(--line-2); box-shadow: var(--shadow-sm); }
 .streak-card.active { border-color: var(--accent); box-shadow: var(--ring); }
-.streak-card .st { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2); margin-bottom: 8px; white-space: nowrap; }
+.streak-card .st { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2); white-space: nowrap; }
+.streak-card.open .st { margin-bottom: 8px; }
+.streak-card.open .st .go { transform: rotate(90deg); }
+.streak-card .st .link { font-size: 12px; color: var(--muted); padding: 0 2px; }
+.streak-card .st .link:hover { color: var(--accent-text); }
 .streak-card .st .grow { flex: 1; }
 .streak-card .st b { color: var(--text); font-size: 14px; font-variant-numeric: tabular-nums; }
 .streak-card .st .go { width: 14px; height: 14px; color: var(--faint); }
 .streak-card:hover .st .go { color: var(--accent); }
-.streak-card .ft { margin-top: 8px; font-size: 11.5px; color: var(--accent-text); }
 .ic.flame { color: var(--faint); }
 .ic.flame.hot { color: var(--flame); }
 
 /* ---------- 回顾 ---------- */
-.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 4px 0 14px; }
-@media (max-width: 900px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
-.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px 13px; box-shadow: var(--shadow-sm); min-width: 0; }
-.tile .tl { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
-.tile .tl .ic { width: 14px; height: 14px; }
-.tile.hot .tl .ic { color: var(--flame); }
-.tile .tv { font-size: 28px; font-weight: 700; line-height: 1.15; margin: 8px 0 4px; font-variant-numeric: tabular-nums; letter-spacing: .3px; }
-.tile .tv small { font-size: 13px; font-weight: 500; color: var(--muted); margin-left: 3px; letter-spacing: 0; }
-.tile .ts { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px 18px; box-shadow: var(--shadow-sm); margin-bottom: 14px; min-width: 0; }
 .card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; min-height: 28px; }
 .card-head h3 { margin: 0; font-size: 14.5px; font-weight: 650; white-space: nowrap; }
@@ -858,7 +850,7 @@ body.dropping .att-drop { border-color: var(--accent); color: var(--accent-text)
 .rv-sum p { margin: 0; font-size: 14px; line-height: 1.75; color: var(--text); }
 .rv-sum-f { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--muted); }
 .rv-sum-f .sp { flex: 1; }
-.rv-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-bottom: 16px; }
+.rv-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: 10px; margin-bottom: 16px; }
 .rv-tile { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; }
 .rv-tile .tl { font-size: 12px; color: var(--muted); }
 .rv-tile .tv { font-size: 22px; font-weight: 700; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
@@ -1071,6 +1063,9 @@ body.widget.folded .wg-bar:hover { opacity: 1; }
 /* ---------- 下班收尾（提醒窗口里） ---------- */
 body.reminder .wu .t { display: flex; align-items: center; gap: 6px; }
 body.reminder .wu .t .ic { width: 16px; height: 16px; }
+.wu-plan { display: flex; align-items: center; gap: 7px; font-size: 12.5px; margin: 0 0 10px; }
+.wu-plan .grow { flex: 1; }
+.wu-plan .ic { width: 14px; height: 14px; color: var(--accent); flex-shrink: 0; }
 .wu-list { margin: 0 0 10px; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
 .wu-row { display: flex; align-items: flex-start; gap: 8px; padding: 7px 8px; transition: opacity .2s, transform .2s; }
 .wu-row + .wu-row { border-top: 1px solid var(--line); }
@@ -1192,18 +1187,16 @@ body.reminder .wu-all .t { color: var(--ok); }
 .sg-w .ic { width: 11px; height: 11px; color: var(--accent); margin-right: 3px; vertical-align: -1px; }
 .sg-d { font-size: 12.5px; color: var(--accent); background: var(--accent-soft); border-radius: 6px; padding: 3px 8px; flex-shrink: 0; }
 .sg-more { margin-top: 4px; }
-.adv-week .card-head h3 { display: flex; align-items: center; gap: 6px; }
-.adv-week .card-head h3 .ic { width: 15px; height: 15px; color: var(--accent); }
-.adv-week.busy .card-head .sub { animation: pulse 1.2s ease-in-out infinite; }
 .wk-ai { margin: 4px 0 8px; padding: 0; list-style: none; }
 .wk-ai li { position: relative; padding: 6px 0 6px 18px; font-size: 14px; line-height: 1.65; }
 .wk-ai li::before { content: ''; position: absolute; left: 3px; top: 15px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-.wk-sub { font-size: 12px; color: var(--muted); margin: 6px 0 2px; }
+.wk-part { margin-bottom: 14px; }
+.wk-part.busy { opacity: .7; }
+.wk-why summary { font-size: 12px; color: var(--muted); cursor: pointer; }
 .wk-facts { display: flex; flex-direction: column; gap: 2px; }
 .wk-f { display: flex; align-items: flex-start; gap: 8px; font-size: 13.5px; padding: 5px 0; line-height: 1.55; }
 .wk-f .ic { width: 14px; height: 14px; color: var(--accent); margin-top: 3px; flex-shrink: 0; }
-.wk-facts.small .wk-f { font-size: 12.5px; color: var(--text-2); padding: 3px 0; }
-.wk-none { font-size: 13px; color: var(--muted); margin: 8px 0 2px; }
+.wk-why .wk-f { font-size: 12.5px; color: var(--text-2); padding: 3px 0; }
 /* 早上的弹窗 */
 .rem-brief .adv-sec { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line-2); }
 .rem-brief .adv-st { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 5px; }
@@ -1250,7 +1243,6 @@ body.reminder .wu-all .t { color: var(--ok); }
 .item[class*="pr-"] .prio.mine { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pc) 60%, transparent); }
 
 /* 左栏：这个月的日历格 */
-.streak-card .st .mon { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .month-heat { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px 3px; }
 .mc, .mc.hc { display: grid; place-items: center; width: auto; height: 15px; border-radius: 4px; font-style: normal; font-size: 9.5px; line-height: 1;
   color: var(--muted); font-variant-numeric: tabular-nums; background: var(--h0); }

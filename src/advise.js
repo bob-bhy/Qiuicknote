@@ -81,19 +81,14 @@ function suggCard() {
   </div>`;
 }
 
-// 「回顾」页：本周洞察
-async function weekCard() {
+// 「回顾」页本周那张卡片里的「发现」：看出来的规律，有 AI 时写成建议
+async function weekPart() {
   let w;
   try { w = await invoke('week_insight'); } catch (e) { return ''; }
-  const at = w.at ? parseDt(w.at) : null;
-  const sub = w.making ? 'AI 正在看…' : at ? `AI 写于 ${at.getMonth() + 1}月${at.getDate()}日 ${pad(at.getHours())}:${pad(at.getMinutes())}` : hasKey() ? '' : '按数据算出来的';
-  let h = `<div class="card adv-week ${w.making ? 'busy' : ''}"><div class="card-head"><h3>${icon('sparkle')}本周洞察</h3><span class="sub">${sub}</span><div class="spacer"></div>
-    ${hasKey() && w.facts.length ? `<button class="btn sm ${w.lines.length ? 'ghost' : 'primary'}" data-act="wk-refresh">${w.lines.length ? 'AI 重新看看' : '让 AI 看看'}</button>` : ''}</div>`;
-  if (!w.facts.length) return h + '<p class="wk-none">最近还看不出什么规律，多记几天再来看。</p></div>';
-  if (w.lines.length) h += `<ul class="wk-ai">${w.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>`;
-  h += `${w.lines.length ? '<div class="wk-sub">依据</div>' : ''}<div class="wk-facts ${w.lines.length ? 'small' : ''}">${w.facts.map((f) => `<div class="wk-f">${icon(f.icon)}<span>${esc(f.text)}</span></div>`).join('')}</div>`;
-  if (!hasKey()) h += '<p class="wk-none"><a data-act="go-settings">设置 AI</a> 后，AI 会把这些写成具体的建议。</p>';
-  return h + '</div>';
+  if (!w.facts.length) return '';
+  const facts = `<div class="wk-facts">${w.facts.map((f) => `<div class="wk-f">${icon(f.icon)}<span>${esc(f.text)}</span></div>`).join('')}</div>`;
+  return `<div class="wk-part ${w.making ? 'busy' : ''}"><div class="rv-title">这周的发现${w.making ? ' <span class="n">AI 正在看…</span>' : ''}</div>` +
+    (w.lines.length ? `<ul class="wk-ai">${w.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul><details class="wk-why"><summary>依据</summary>${facts}</details>` : facts) + '</div>';
 }
 
 async function adviseAction(act, btn) {
@@ -135,13 +130,6 @@ async function adviseAction(act, btn) {
       const ok = await invoke('sugg_refresh');
       if (!ok) toast('AI 这次没排成，先用按规则排的', true);
       return renderList();
-    }
-    case 'wk-refresh': {
-      btn.disabled = true;
-      btn.textContent = 'AI 正在看…';
-      const ok = await invoke('week_refresh');
-      if (!ok) toast('AI 这次没写成，先看数据', true);
-      return renderReview();
     }
   }
 }

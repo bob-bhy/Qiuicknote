@@ -194,15 +194,21 @@ function monthCells(days) {
   return { html: h, active };
 }
 
-// 左边栏底部的小卡片：连续天数 + 这个月的日历格，点开是「回顾」。今天还没记时多一行提醒
+// 左边栏底部的一行：连续天数；点一下展开这个月的日历格（会记住），右边「回顾」打开回顾页
+const STREAK_OPEN = 'streak-open';
 function streakCard(s) {
   if (!s) return '';
-  const head = s.streak ? `连续记录 <b>${s.streak}</b> 天` : '还没有连续记录';
-  const nudge = s.recorded_today ? '' : `<div class="ft">${s.streak ? '今天还没记，记一条保持连续' : '今天记一条，开始连续记录'}</div>`;
-  const m = monthCells(s.days);
-  return `<div class="streak-card ${state.view === 'review' && !state.query ? 'active' : ''}" data-view="review" title="本周记了 ${s.week_created} 条 · 点开看回顾">
-    <div class="st">${icon('flame', 'flame' + (s.recorded_today ? ' hot' : ''))}<span class="grow">${head}</span><span class="mon">${new Date().getMonth() + 1}月 · ${m.active} 天</span>${icon('chevronRight', 'go')}</div>
-    <div class="month-heat">${m.html}</div>${nudge}
+  const open = localStorage.getItem(STREAK_OPEN) === '1';
+  const head = s.recorded_today ? `连续记录 <b>${s.streak}</b> 天` : s.streak ? `<b>${s.streak}</b> 天 · 今天还没记` : '今天还没记';
+  let month = '';
+  let tipText = '展开这个月的记录';
+  if (open) {
+    const m = monthCells(s.days);
+    tipText = `${new Date().getMonth() + 1}月有 ${m.active} 天记了，本周 ${s.week_created} 条 · 点一下收起`;
+    month = `<div class="month-heat">${m.html}</div>`;
+  }
+  return `<div class="streak-card ${open ? 'open' : ''} ${state.view === 'review' && !state.query ? 'active' : ''}" data-streak="1" title="${tipText}">
+    <div class="st">${icon('flame', 'flame' + (s.recorded_today ? ' hot' : ''))}<span class="grow">${head}</span><button class="link" data-view="review" title="打开回顾页">回顾</button>${icon('chevronRight', 'go')}</div>${month}
   </div>`;
 }
 
@@ -288,6 +294,11 @@ function enterView() {
 sideEl.addEventListener('click', async (e) => {
   const a = e.target.closest('[data-cat-act]');
   if (a) return catAction(a.dataset.catAct, a.dataset.cat);
+  if (e.target.closest('[data-streak]') && !e.target.closest('[data-view]')) {
+    if (localStorage.getItem(STREAK_OPEN) === '1') localStorage.removeItem(STREAK_OPEN);
+    else localStorage.setItem(STREAK_OPEN, '1');
+    return renderSide();
+  }
   const n = e.target.closest('[data-view], .nav[data-cat]');
   if (!n) return;
   if (n.dataset.cat !== undefined) go('all', n.dataset.cat);
@@ -787,7 +798,7 @@ document.querySelector('.page').addEventListener('click', async (e) => {
     try { await focusAction(act, btn); } catch (err) { toast(String(err), true); renderList(); }
     return;
   }
-  if (/^(ov|sg|wk)-/.test(act)) {
+  if (/^(ov|sg)-/.test(act)) {
     try { await adviseAction(act, btn); } catch (err) { toast(String(err), true); renderList(); }
     return;
   }
@@ -1285,7 +1296,7 @@ function renderSettings() {
       <div id="s-psec-msg" class="msg"></div>
       <div class="row" style="margin-top:14px"><label>提醒</label><div class="checks">
         <label class="switch-row"><input id="s-plan-mon" type="checkbox" ${draft.plan_monday ? 'checked' : ''} />周一 9:00 提醒我定本周计划（上周没做完的会自动带过来）</label>
-        <label class="switch-row"><input id="s-plan-fri" type="checkbox" ${draft.plan_friday ? 'checked' : ''} />周五 17:00 提醒我回顾这一周</label>
+        <label class="switch-row"><input id="s-plan-fri" type="checkbox" ${draft.plan_friday ? 'checked' : ''} />周五提醒我回顾这一周（跟下班收尾一起弹；下班收尾关着时 17:00 单独提醒）</label>
         <label class="switch-row"><input id="s-plan-sync" type="checkbox" ${draft.plan_sync ? 'checked' : ''} />分类和栏目名字对得上的（比如「待发货」「待付款」），本周有日期的待办自动同步进周计划，两边打勾一起变</label>
       </div></div>
     </section>
@@ -1715,23 +1726,8 @@ async function renderReview() {
   const s = (state.stats = await invoke('stats', { start: heatStart() }));
   if (tok !== renderSeq) return;
   const days = s.days;
-  const t = (new Date().getDay() + 6) % 7;
   const sum = (a, k) => a.reduce((x, d) => x + d[k], 0);
-  const lastWeek = days.slice(-(t + 8), -(t + 1));
-  const doneToday = days.length ? days[days.length - 1].done : 0;
-  const tile = (ic, label, value, unit, sub, cls = '') =>
-    `<div class="tile ${cls}"><div class="tl">${icon(ic)}${label}</div><div class="tv">${value}<small>${unit}</small></div><div class="ts">${sub}</div></div>`;
-  const streakSub = s.recorded_today
-    ? (s.streak >= s.best_streak && s.streak > 1 ? '这是你最长的一次' : `最长 ${s.best_streak} 天`)
-    : s.streak ? `今天记一条就是 ${s.streak + 1} 天` : '今天记一条，开始连续记录';
-  const rate = s.on_time_rate == null ? '—' : Math.round(s.on_time_rate * 100);
-  let h = '<div class="tiles">' +
-    tile('flame', '连续记录', s.streak, '天', streakSub, s.recorded_today ? 'hot' : '') +
-    tile('edit', '本周记录', s.week_created, '条', `上周 ${sum(lastWeek, 'created')} 条`) +
-    tile('checkCircle', '本周完成', s.week_done, '件', `今天完成 ${doneToday} 件`) +
-    tile('clock', '按时完成', rate, s.on_time_rate == null ? '' : '%', s.on_time_rate == null ? '最近 30 天还没有数据' : '最近 30 天') +
-    '</div>';
-  h += (await weekCard()) + (await periodCard());
+  let h = await periodCard();
   if (tok !== renderSeq) return;
 
   // 热力图：格子大小固定，宽度能放几周就放几周
